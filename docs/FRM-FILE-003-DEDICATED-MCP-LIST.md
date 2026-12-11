@@ -1,0 +1,7 @@
+# FRM-FILE-003 — Dedicated MCP workspace listing
+
+Candidate server 0.13.2-farman-mcp.7. Existing signed agent 0.13.3-farman.3 is unchanged. Add list_workspace_files(agent_id, path?, limit?) to the shared chat/MCP catalog; fixed metadata-only query, portable relative paths, result limit 1–32. Reuse the already accepted workspace_files dispatch, native device scope, permission checks, pause, rate limit, audit and existing agent-side configured root. No new shell, ticket, file content, mutation or elevated permission. Older query_device clients remain compatible. The dedicated tool is hidden without both devices.view and devices.files; runtime explicitly requires both and channel-specific autonomy. Connector import/refresh is separate from server deployment.
+
+Acceptance: strict schema, missing/revoked permissions, channel mismatch, malformed paths, invalid bounds and unknown fields; run pinned upstream tests and existing full server CI; deploy only after gate and rollback preflight; actual authorized list and denial with existing two roles on the synthetic Linux fixture. Do not label native operator file transfer or terminal as direct MCP acceptance. No agent re-signing is needed for this server-only change.
+
+Remaining: approved typed mutation/reading integration, native operator terminal workflow and client import, L4 positive/revocation (owner release required). No unrestricted autonomous file content or shell tool.
