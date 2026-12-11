@@ -1,0 +1,51 @@
+name: Farman unsigned release draft
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/unsigned-release-draft.yml'
+      - 'tools/assemble_release_draft.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48700518621
+          artifact-ids: '16481580535,16481241614,16481211728,16481111860,16481081828,16480806813'
+          path: downloaded
+      - name: Extract immutable upstream payload
+        run: |
+          set -euo pipefail
+          image=ghcr.io/openrmm-project/openrmm-artifacts@sha256:91428e3716063afff19f845ba5dd487e5e8ba5d016927993b342034607b12c53
+          docker pull "$image"
+          id="$(docker create "$image")"
+          trap 'docker rm "$id" >/dev/null' EXIT
+          mkdir baseline
+          docker cp "$id:/artifacts/." baseline/
+          python3 tools/assemble_release_draft.py assemble baseline downloaded release
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+      - name: Generate dependency SBOM and validate unsigned draft
+        run: |
+          set -euo pipefail
+          syft dir:release -o spdx-json=release/SBOM.spdx.json
+          python3 tools/assemble_release_draft.py finish release
+          (cd release && sha256sum -c SHA256SUMS)
+          printf '%s\n' 'UNSIGNED RELEASE DRAFT. Not for deployment. Owner signature and platform acceptance required.' > STATUS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-0.13.3-farman.3-unsigned-release-draft
+          path: |
+            release/
+            STATUS.txt
+          if-no-files-found: error
+          retention-days: 30
