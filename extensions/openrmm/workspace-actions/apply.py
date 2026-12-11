@@ -34,6 +34,9 @@ def apply(root,agent):
     else:
         edit(root,"internal/jobs/jobs.go",[
             ('func (s *Service) dispatch(ctx context.Context, j *models.Job) {','func (s *Service) dispatch(ctx context.Context, j *models.Job) {\n\tif !s.workspaceActionDispatchAllowed(ctx,j) {return}')],"e2ad5d61b5fe812139ad2441c82345cddf7e92f2")
+        # Typed file operations require actual agent result evidence, never a manual success override.
+        edit(root,"internal/jobs/jobs.go",[
+            ('func (s *Service) CompleteManual(ctx context.Context, jobID, actor string, success bool) (*models.Job, error) {\n\tj, err := s.store.GetJob(ctx, jobID)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n', 'func (s *Service) CompleteManual(ctx context.Context, jobID, actor string, success bool) (*models.Job, error) {\n\tj, err := s.store.GetJob(ctx, jobID)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tif j.Type==protocol.JobTypeWorkspaceAction{return nil,fmt.Errorf("workspace actions require an actual agent result; manual completion is not allowed")}\n')])
         copy(root,"jobs.go.txt","internal/jobs/farman_workspace_action.go")
         copy(root,"jobs_test.go.txt","internal/jobs/farman_workspace_action_test.go")
         edit(root,"internal/ai/autonomy.go",[

@@ -18,6 +18,11 @@ func TestFarmanWorkspaceActionApprovalLifecycle(t *testing.T){
  if sender.calls!=0{t.Fatal("dispatched unapproved")}
  j,err=s.Approve(ctx,j.ID,"owner")
  if err!=nil||j.Status!=models.JobSent||sender.calls!=1||!st.hasAudit("job.propose")||!st.hasAudit("job.approve"){t.Fatalf("approval: %+v %v",j,err)}
+ for _,success:=range []bool{true,false}{
+  if _,err:=s.CompleteManual(ctx,j.ID,"owner",success);err==nil{t.Fatal("manual completion accepted")}
+ }
+ j,err=st.GetJob(ctx,j.ID)
+ if err!=nil||j.Status!=models.JobSent||st.hasAudit("job.complete_manual"){t.Fatal("manual completion modified evidence")}
  if err:=s.OnResult(ctx,"a1",protocol.JobResultMsg{JobID:j.ID,Success:true,ExitCode:0,Stdout:"synthetic result"});err!=nil{t.Fatal(err)}
  j,err=st.GetJob(ctx,j.ID)
  if err!=nil||j.Status!=models.JobCompleted||!st.hasAudit("job.result"){t.Fatal("result not recorded")}

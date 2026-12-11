@@ -76,6 +76,7 @@ func TestFarmanWorkspaceActionAuthorizationE2E(t *testing.T){
   expect(who,http.MethodGet,path,403)
   expect(who,http.MethodPost,path+"/approve",403)
   expect(who,http.MethodPost,path+"/cancel",403)
+  expect(who,http.MethodPost,path+"/complete",403)
   r:=expect(who,http.MethodGet,"/api/jobs",200)
   if strings.Contains(r.Body.String(),id)||strings.Contains(r.Body.String(),"synthetic-public-test-marker"){t.Fatal("job list leaked")}
  }
@@ -92,6 +93,8 @@ func TestFarmanWorkspaceActionAuthorizationE2E(t *testing.T){
  j,e=st.GetJob(ctx,id);must(e)
  // Hub is intentionally disconnected, so native approved job remains pending.
  if j.Status!=models.JobPending||j.ApprovedBy==nil{t.Fatalf("approved state: %s",j.Status)}
+ expect(manager,http.MethodPost,path+"/complete",400)
+ j,e=st.GetJob(ctx,id);must(e);if j.Status!=models.JobPending{t.Fatal("manual completion changed job")}
  must(js.OnResult(ctx,a.ID,protocol.JobResultMsg{JobID:id,Success:true,ExitCode:0,Stdout:"synthetic-public-result-marker"}))
  if r:=expect(manager,http.MethodGet,path,200);!strings.Contains(r.Body.String(),"synthetic-public-result-marker"){t.Fatal("result absent")}
  manager.role.Permissions=base
