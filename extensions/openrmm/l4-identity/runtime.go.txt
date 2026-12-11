@@ -10,6 +10,12 @@ import (
  "github.com/p1ngu/rmm/internal/models"
 )
 
+// Exact, parameter-free, read-only diagnostic bodies, not arbitrary library code.
+func farmanIdentityDiagnostic(sc *models.Script) bool {
+ if sc==nil||len(sc.Params)!=0||len(sc.Variables)!=0||sc.DefaultArgs!=""{return false}
+ return (sc.Shell=="sh"&&sc.Body=="set -eu\nuid=$(id -u)\ngid=$(id -g)\nprintf '{\"uid\":%s,\"gid\":%s,\"is_root\":%s}\\n' \"$uid\" \"$gid\" \"$(if [ \"$uid\" = 0 ]; then printf true; else printf false; fi)\"")||(sc.Shell=="powershell"&&sc.Body=="$ErrorActionPreference = 'Stop'\n$id = [System.Security.Principal.WindowsIdentity]::GetCurrent()\ntry { [pscustomobject]@{sid=$id.User.Value;is_system=($id.User.Value -eq 'S-1-5-18')} | ConvertTo-Json -Compress } finally { $id.Dispose() }")
+}
+
 // This extra gate only restricts an existing native authorization. The
 // server's operator-controlled policy is never taken from MCP arguments.
 // No elevation or arbitrary new execution permission is granted.
@@ -19,16 +25,17 @@ func (tc ToolContext) farmanL4IdentityGate(ctx context.Context, agentID string, 
  decision:=profile.Decision{Reason:"invalid_identity_policy"}
  p,err:=profile.LoadIdentityPolicy(path)
  // A shared API identity is not a verified individual grant principal.
- if err==nil && tc.ScopeUserID!="" && sc!=nil {
+ if err==nil && tc.ScopeUserID!="" && farmanIdentityDiagnostic(sc) {
   decision=profile.EvaluateIdentity(p,profile.IdentityRequest{
    Principal:"mcp:"+tc.ScopeUserID,DeviceID:agentID,Environment:os.Getenv("FARMAN_L4_ENVIRONMENT"),
    ScriptID:sc.ID,ReleaseHash:sc.AIReleasedHash,
-   NativeAuthorized:tc.hasPermission(models.PermMCPAutonomyRun),
+   NativeAuthorized:tc.Permissions!=nil && tc.Permissions[models.PermMCPAutonomyRun],
    NativeReleaseVerified:sc.AIReleaseCurrent(),
   },time.Now())
- } else if err==nil {decision.Reason="individual_principal_required"}
+ } else if err==nil {decision.Reason="individual_principal_and_exact_identity_diagnostic_required"}
  if tc.Store==nil{return false,"L4 audit unavailable"}
- detail,_:=json.Marshal(map[string]any{"grant_id":decision.GrantID,"allowed":decision.Allowed,"reason":decision.Reason,"script_id":sc.ID})
+ scriptID:="";if sc!=nil{scriptID=sc.ID}
+ detail,_:=json.Marshal(map[string]any{"grant_id":decision.GrantID,"allowed":decision.Allowed,"reason":decision.Reason,"script_id":scriptID})
  if err:=tc.Store.AddAudit(ctx,tc.principal(),"farman.l4.identity_decision",agentID,detail);err!=nil{return false,"L4 audit unavailable"}
  return decision.Allowed,decision.Reason
 }

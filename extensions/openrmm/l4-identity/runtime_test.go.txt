@@ -1,0 +1,14 @@
+package ai
+import (
+ "testing"
+ "github.com/p1ngu/rmm/internal/models"
+)
+func TestFarmanIdentityDiagnosticExact(t *testing.T){
+ for _,sc:=range []*models.Script{{Shell:"sh",Body:"set -eu\nuid=$(id -u)\ngid=$(id -g)\nprintf '{\"uid\":%s,\"gid\":%s,\"is_root\":%s}\\n' \"$uid\" \"$gid\" \"$(if [ \"$uid\" = 0 ]; then printf true; else printf false; fi)\""},{Shell:"powershell",Body:"$ErrorActionPreference = 'Stop'\n$id = [System.Security.Principal.WindowsIdentity]::GetCurrent()\ntry { [pscustomobject]@{sid=$id.User.Value;is_system=($id.User.Value -eq 'S-1-5-18')} | ConvertTo-Json -Compress } finally { $id.Dispose() }"}}{
+ if !farmanIdentityDiagnostic(sc){t.Fatal("expected read-only identity diagnostic")}
+ changed:=*sc;changed.Body+="\n# changed";if farmanIdentityDiagnostic(&changed){t.Fatal("edited body accepted")}
+ changed=*sc;changed.Variables=[]string{"fixture"};if farmanIdentityDiagnostic(&changed){t.Fatal("variables accepted")}
+ changed=*sc;changed.DefaultArgs="fixture";if farmanIdentityDiagnostic(&changed){t.Fatal("args accepted")}
+ }
+ if farmanIdentityDiagnostic(nil)||farmanIdentityDiagnostic(&models.Script{Shell:"sh",Body:"echo fixture"}){t.Fatal("nonidentity body accepted")}
+}
