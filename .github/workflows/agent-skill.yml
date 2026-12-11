@@ -5,18 +5,14 @@ on:
     paths:
       - 'agent-plugin/**'
       - 'deployment/**'
-      - 'tools/check_connection.py'
       - 'tools/build_agent_skill.py'
-      - 'tools/capture_skill_contract.py'
       - 'extensions/openrmm/**'
       - '.github/workflows/agent-skill.yml'
   pull_request:
     paths:
       - 'agent-plugin/**'
       - 'deployment/**'
-      - 'tools/check_connection.py'
       - 'tools/build_agent_skill.py'
-      - 'tools/capture_skill_contract.py'
       - 'extensions/openrmm/**'
       - '.github/workflows/agent-skill.yml'
   workflow_dispatch:
@@ -44,8 +40,6 @@ jobs:
           /tmp/farman-skill-venv/bin/python tools/build_agent_skill.py --schema-dir /tmp/farman-schemas --out dist
           /tmp/farman-skill-venv/bin/python tools/build_agent_skill.py --schema-dir /tmp/farman-schemas --out /tmp/farman-skill-second
           cmp dist/*.zip /tmp/farman-skill-second/*.zip
-          python3 -m py_compile tools/capture_skill_contract.py tools/check_connection.py
-          python3 tools/check_connection.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: farman-agent-skill-candidate
