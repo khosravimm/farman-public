@@ -1,0 +1,60 @@
+name: L4 identity runtime candidate
+on:
+  push:
+    branches: [candidate/l4-identity-runtime]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: rmm
+          POSTGRES_PASSWORD: rmm
+          POSTGRES_DB: rmm_test
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U rmm -d rmm_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RMM_TEST_DATABASE_URL: postgres://rmm:rmm@localhost:5432/rmm_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: openrmm-project/openrmm
+          ref: 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Integrate restricted runtime and run regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 extensions/openrmm/workspace/apply.py upstream --server
+          python3 extensions/openrmm/workspace-list/apply.py upstream
+          python3 extensions/openrmm/version-compat/apply.py upstream
+          python3 extensions/openrmm/workspace-actions/apply.py upstream --server
+          python3 extensions/openrmm/l4-identity/apply.py upstream
+          cd upstream
+          go test -p 2 ./internal/farmanprivilegedprofile -v -count=1 | tee l4-policy.log
+          go test -p 2 ./internal/ai ./internal/jobs ./internal/models -count=1
+          go test -p 2 ./internal/api -run '^TestFarmanWorkspaceActionAuthorizationE2E$' -count=1 -v | tee l4-regression.log
+          grep -F -- '--- PASS: TestFarmanWorkspaceActionAuthorizationE2E' l4-regression.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: l4-identity-runtime-evidence
+          path: |
+            upstream/l4-policy.log
+            upstream/l4-regression.log
+          if-no-files-found: error

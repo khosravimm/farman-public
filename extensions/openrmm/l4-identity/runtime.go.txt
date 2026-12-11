@@ -1,0 +1,34 @@
+package ai
+
+import (
+ "context"
+ "encoding/json"
+ "os"
+ "time"
+
+ profile "github.com/p1ngu/rmm/internal/farmanprivilegedprofile"
+ "github.com/p1ngu/rmm/internal/models"
+)
+
+// This extra gate only restricts an existing native authorization. The
+// server's operator-controlled policy is never taken from MCP arguments.
+// No elevation or arbitrary new execution permission is granted.
+func (tc ToolContext) farmanL4IdentityGate(ctx context.Context, agentID string, sc *models.Script) (bool,string) {
+ path,enabled:=os.LookupEnv("FARMAN_L4_IDENTITY_POLICY_FILE")
+ if !enabled||tc.channel()!=ChannelMCP{return true,""}
+ decision:=profile.Decision{Reason:"invalid_identity_policy"}
+ p,err:=profile.LoadIdentityPolicy(path)
+ // A shared API identity is not a verified individual grant principal.
+ if err==nil && tc.ScopeUserID!="" && sc!=nil {
+  decision=profile.EvaluateIdentity(p,profile.IdentityRequest{
+   Principal:"mcp:"+tc.ScopeUserID,DeviceID:agentID,Environment:os.Getenv("FARMAN_L4_ENVIRONMENT"),
+   ScriptID:sc.ID,ReleaseHash:sc.AIReleasedHash,
+   NativeAuthorized:tc.hasPermission(models.PermMCPAutonomyRun),
+   NativeReleaseVerified:sc.AIReleaseCurrent(),
+  },time.Now())
+ } else if err==nil {decision.Reason="individual_principal_required"}
+ if tc.Store==nil{return false,"L4 audit unavailable"}
+ detail,_:=json.Marshal(map[string]any{"grant_id":decision.GrantID,"allowed":decision.Allowed,"reason":decision.Reason,"script_id":sc.ID})
+ if err:=tc.Store.AddAudit(ctx,tc.principal(),"farman.l4.identity_decision",agentID,detail);err!=nil{return false,"L4 audit unavailable"}
+ return decision.Allowed,decision.Reason
+}
