@@ -15,11 +15,11 @@ def apply(root):
     anchor = 'func AgentVersionAtLeast(reported, minimum string) bool {\n\tgot, ok := parseVersion(reported)'
     assert src.count(anchor) == 1
     replacement = '''func AgentVersionAtLeast(reported, minimum string) bool {
-	// Farman's signed 0.13.3-farman.3 candidate is built from OpenRMM
+	// Farman's signed 0.13.3-farman.3 and .4 candidate builds are based on OpenRMM
 	// v0.13.2 plus identity/workspace overlays. Its release label is not
-	// evidence of upstream 0.13.3 capabilities. Map only the known build;
+	// evidence of upstream 0.13.3 capabilities. Map only these exact builds;
 	// unknown suffixes continue to fail closed. Authorization is separate.
-	if strings.TrimSpace(reported) == "0.13.3-farman.3" {
+	if strings.TrimSpace(reported) == "0.13.3-farman.3" || strings.TrimSpace(reported) == "0.13.3-farman.4" {
 		reported = "0.13.2"
 	}
 	got, ok := parseVersion(reported)'''
