@@ -82,7 +82,7 @@ jobs:
           grep -F -- '--- PASS: TestFarmanWorkspaceActionAuthorizationE2E' workspace-api.log
           go test -race -p 2 ./internal/mcpserver -count=1
           go vet ./internal/mcpserver
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -buildvcs=false -trimpath -ldflags="-s -w -X main.version=0.13.2-farman-mcp.8-candidate" -o rmm-server ./cmd/server
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -buildvcs=false -trimpath -ldflags="-s -w -X main.version=0.13.2-farman-mcp.9-candidate" -o rmm-server ./cmd/server
           sha256sum rmm-server | tee SHA256SUMS
           go version -m rmm-server | tee build-info.txt
           git diff --stat
@@ -113,7 +113,7 @@ jobs:
           docker build -t farman-server:ci-candidate image-candidate 2>&1 | tee image-candidate-build.log
           test "$(docker image inspect --format '{{.Config.User}}' farman-server:ci-candidate)" = '10001:10001'
           docker run --rm --network none farman-server:ci-candidate -version | tee image-candidate-version.log
-          grep -F '0.13.2-farman-mcp.8-candidate' image-candidate-version.log
+          grep -F '0.13.2-farman-mcp.9-candidate' image-candidate-version.log
           docker save farman-server:ci-candidate | gzip -n > farman-server-candidate.tar.gz
           sha256sum farman-server-candidate.tar.gz > farman-server-candidate.tar.gz.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
