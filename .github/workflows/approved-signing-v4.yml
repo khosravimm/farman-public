@@ -1,0 +1,136 @@
+name: Farman .4 approved signing candidate
+on:
+  workflow_dispatch:
+    inputs:
+      draft_run:
+        description: Successful public unsigned-release-draft run ID
+        required: true
+        type: string
+      draft_artifact:
+        description: Immutable unsigned artifact ID
+        required: true
+        type: string
+      manifest_sha256:
+        description: Independently reviewed SHA256SUMS digest
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: farman-release-signing
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate public source run and artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_RUN: ${{ inputs.draft_run }}
+          DRAFT_ARTIFACT: ${{ inputs.draft_artifact }}
+          MANIFEST_SHA: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT_RUN" =~ ^[0-9]+$ && "$DRAFT_ARTIFACT" =~ ^[0-9]+$ && "$MANIFEST_SHA" =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DRAFT_RUN" | jq -e '.conclusion == "success" and .head_branch == "main" and .path == ".github/workflows/unsigned-release-draft-v4.yml"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DRAFT_RUN/artifacts" | jq -e --arg id "$DRAFT_ARTIFACT" '.artifacts | any((.id|tostring)==$id and .name=="farman-0.13.3-farman.4-unsigned-release-draft" and .expired==false)' >/dev/null
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.draft_run }}
+          artifact-ids: ${{ inputs.draft_artifact }}
+          path: draft
+      - name: Verify reviewed manifest
+        env:
+          MANIFEST_SHA: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(sha256sum draft/release/SHA256SUMS | cut -d' ' -f1)" = "$MANIFEST_SHA"
+          (cd draft/release && sha256sum -c SHA256SUMS)
+          test -z "$(find draft/release -type l -o -name '*.sig')"
+  sign:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: openrmm-project/openrmm
+          ref: 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.draft_run }}
+          artifact-ids: ${{ inputs.draft_artifact }}
+          path: draft
+      - name: Recheck exact payload and build upstream signer
+        env:
+          MANIFEST_SHA: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          test "$(sha256sum draft/release/SHA256SUMS | cut -d' ' -f1)" = "$MANIFEST_SHA"
+          PYTHONPATH=tools python3 - <<'PY'
+          from pathlib import Path
+          import json
+          from release_common import EXPECTED, META, read_manifest
+          p=Path('draft/release')
+          required=EXPECTED|META|{'FARMAN-RELEASE.json','LICENSE','THIRD_PARTY_NOTICES'}
+          metadata=json.loads((p/'FARMAN-RELEASE.json').read_text())
+          assert metadata['status']=='RELEASE_CANDIDATE' and metadata['version']=='0.13.3-farman.4' and metadata['deployment_authorized'] is False
+          assert metadata['agent_versions']=={n:'0.13.3-farman.4' for n in EXPECTED if n.startswith('rmm-agent-')}
+          assert set(read_manifest(p))==required
+          assert {x.name for x in p.iterdir()}==required|{'SHA256SUMS'}
+          assert all(x.is_file() and not x.is_symlink() for x in p.iterdir())
+          PY
+          (cd upstream && go test ./cmd/rmm-sign -count=1 && go build -buildvcs=false -o "$RUNNER_TEMP/rmm-sign" ./cmd/rmm-sign)
+      - name: Sign reviewed candidate using protected environment
+        env:
+          RMM_SIGNING_KEY: ${{ secrets.RMM_SIGNING_KEY }}
+          RMM_SIGNING_KEY_P256: ${{ secrets.RMM_SIGNING_KEY_P256 }}
+          RMM_UPDATE_PUBLIC_KEY: ${{ vars.RMM_UPDATE_PUBLIC_KEY }}
+          RMM_MANIFEST_PUBLIC_KEY: ${{ vars.RMM_MANIFEST_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$RMM_SIGNING_KEY" -a -n "$RMM_SIGNING_KEY_P256" -a -n "$RMM_UPDATE_PUBLIC_KEY" -a -n "$RMM_MANIFEST_PUBLIC_KEY"
+          test "$("$RUNNER_TEMP/rmm-sign" -print-public-key)" = "$RMM_UPDATE_PUBLIC_KEY"
+          test "$("$RUNNER_TEMP/rmm-sign" -print-public-key-p256)" = "$RMM_MANIFEST_PUBLIC_KEY"
+          "$RUNNER_TEMP/rmm-sign" draft/release/rmm-agent-* draft/release/rmm-remote-* draft/release/SHA256SUMS
+          "$RUNNER_TEMP/rmm-sign" -p256 draft/release/SHA256SUMS
+      - name: Independently verify signed candidate
+        env:
+          RMM_UPDATE_PUBLIC_KEY: ${{ vars.RMM_UPDATE_PUBLIC_KEY }}
+          RMM_MANIFEST_PUBLIC_KEY: ${{ vars.RMM_MANIFEST_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, os, pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])
+          raw=base64.b64decode(os.environ['RMM_UPDATE_PUBLIC_KEY'],validate=True)
+          assert len(raw)==32
+          (p/'ed.der').write_bytes(bytes.fromhex('302a300506032b6570032100')+raw)
+          (p/'ec.der').write_bytes(base64.b64decode(os.environ['RMM_MANIFEST_PUBLIC_KEY'],validate=True))
+          PY
+          openssl pkey -pubin -inform DER -in "$RUNNER_TEMP/ed.der" -pubout -out "$RUNNER_TEMP/ed.pem"
+          openssl pkey -pubin -inform DER -in "$RUNNER_TEMP/ec.der" -pubout -out "$RUNNER_TEMP/ec.pem"
+          python3 tools/verify_release_artifacts.py draft/release --ed25519-public "$RUNNER_TEMP/ed.pem" --p256-public "$RUNNER_TEMP/ec.pem" --version 0.13.3-farman.4
+          printf '%s\n' 'SIGNED CANDIDATE ONLY. Not a deployment approval. Complete native/sidecar and trust-transition acceptance before publishing.' > draft/STATUS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-0.13.3-farman.4-signed-candidate
+          path: draft/
+          if-no-files-found: error
+          retention-days: 30
