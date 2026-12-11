@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -31,6 +31,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ "${{ runner.os }}" = macOS ]; then
+            export MACOSX_DEPLOYMENT_TARGET=12.0
+            export CGO_ENABLED=1
+            xcodebuild -version
+          fi
           test "$(git -C upstream rev-parse HEAD)" = 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
           (cd extensions/fileworkspace && go test -v -count=1 ./... && go vet ./...)
           cd upstream
