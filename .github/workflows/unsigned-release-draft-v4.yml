@@ -1,0 +1,137 @@
+name: Farman .4 unsigned release draft
+on:
+  push:
+    branches: [main, release/workspace-v4]
+    paths:
+      - 'extensions/openrmm/workspace-review/**'
+      - 'extensions/openrmm/workspace-actions/**'
+      - 'extensions/fileworkspace/**'
+      - 'tools/assemble_release_v4.py'
+      - '.github/workflows/unsigned-release-draft-v4.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: openrmm-project/openrmm
+          ref: 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          path: upstream
+          persist-credentials: false
+      - name: Apply and test native console review
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 extensions/openrmm/workspace-review/apply.py upstream
+          cd upstream/openrmm
+          npm ci --no-audit --no-fund
+          node --test --test-reporter=tap tests/*.test.mjs > workspace-ui-tests.log 2>&1 || { tail -100 workspace-ui-tests.log; exit 1; }
+          grep -E '^# (tests|pass|fail) ' workspace-ui-tests.log
+          grep -E '^ok [0-9]+ - workspace operation review requires explicit RUN confirmation' workspace-ui-tests.log
+          npm run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: approved-workspace-ui-evidence
+          path: upstream/openrmm/workspace-ui-tests.log
+          if-no-files-found: error
+  unsigned:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: openrmm-project/openrmm
+          ref: 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Build and validate unsigned platform candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          python extensions/openrmm/identity/apply.py upstream
+          python extensions/openrmm/workspace/apply.py upstream --agent
+          python extensions/openrmm/workspace-actions/apply.py upstream --agent
+          cd upstream
+          go test ./internal/farmanworkspace ./internal/protocol -count=1
+          go test ./cmd/agent -run '^TestFarman(ApprovedWorkspaceAgent|WorkspaceQuery|ExecutionIdentity)$' -v -count=1
+          mkdir candidate
+          os="$(go env GOOS)"
+          native="$(go env GOARCH)"
+          for arch in amd64 arm64; do
+            binary="rmm-agent-${os}-${arch}"
+            if [ "$os" = windows ]; then binary="$binary.exe"; fi
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-X main.agentVersion=0.13.3-farman.4" -o "candidate/$binary" ./cmd/agent
+            if [ "$arch" = "$native" ]; then
+              "candidate/$binary" -print-version | tr -d '\r' | grep -Fx 0.13.3-farman.4
+              "candidate/$binary" -check-upgrade-from 0.13.3-farman.3
+            fi
+          done
+          python -c 'import hashlib,pathlib; p=pathlib.Path("candidate"); (p/"SHA256SUMS").write_text("".join(hashlib.sha256(f.read_bytes()).hexdigest()+"  "+f.name+"\n" for f in sorted(p.iterdir())),encoding="ascii")'
+          printf '%s\n' 'UNSIGNED. Not for deployment.' > candidate/STATUS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-agent4-${{ matrix.os }}-unsigned
+          path: upstream/candidate/
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    needs: [ui, unsigned]
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: farman-agent4-*-unsigned
+          path: downloaded
+          merge-multiple: false
+      - name: Assemble exact six-platform unsigned release
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=ghcr.io/openrmm-project/openrmm-artifacts@sha256:91428e3716063afff19f845ba5dd487e5e8ba5d016927993b342034607b12c53
+          docker pull "$image"
+          id="$(docker create "$image")"
+          trap 'docker rm "$id" >/dev/null' EXIT
+          mkdir baseline
+          docker cp "$id:/artifacts/." baseline/
+          python3 tools/assemble_release_v4.py baseline downloaded release
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+      - name: SBOM and manifest gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          syft dir:release -o spdx-json=release/SBOM.spdx.json
+          python3 tools/assemble_release_draft.py finish release
+          (cd release && sha256sum -c SHA256SUMS)
+          printf '%s\n' 'UNSIGNED RELEASE DRAFT. Not for deployment. Protected owner signature and operational acceptance required.' > STATUS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-0.13.3-farman.4-unsigned-release-draft
+          path: |
+            release/
+            STATUS.txt
+          if-no-files-found: error
+          retention-days: 30

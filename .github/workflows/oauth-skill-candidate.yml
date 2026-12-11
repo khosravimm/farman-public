@@ -57,6 +57,7 @@ jobs:
           python3 extensions/openrmm/workspace/apply.py upstream --server
           python3 extensions/openrmm/workspace-list/apply.py upstream
           python3 extensions/openrmm/version-compat/apply.py upstream
+          python3 extensions/openrmm/workspace-actions/apply.py upstream --server
           cp extensions/openrmm/oauth-discovery/farman_oauth_discovery_test.go upstream/internal/api/farman_oauth_discovery_test.go
           cd upstream
           gofmt -w internal/api/api.go internal/api/api_oauth.go internal/api/api_oauth_sso.go internal/api/farman_oauth_discovery_test.go
@@ -76,10 +77,12 @@ jobs:
           go test -p 2 ./internal/protocol -count=1
           gofmt -w internal/models/models.go internal/models/farman_version_test.go
           go test -p 2 ./internal/models ./internal/jobs -count=1
-          go test -p 2 ./internal/api ./internal/ai -count=1
+          go test -p 2 ./internal/api ./internal/ai ./internal/farmanworkspace -count=1
+          go test -p 2 ./internal/api -run '^TestFarmanWorkspaceActionAuthorizationE2E$' -v -count=1 | tee workspace-api.log
+          grep -F -- '--- PASS: TestFarmanWorkspaceActionAuthorizationE2E' workspace-api.log
           go test -race -p 2 ./internal/mcpserver -count=1
           go vet ./internal/mcpserver
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -buildvcs=false -trimpath -ldflags="-s -w -X main.version=0.13.2-farman-mcp.7-candidate" -o rmm-server ./cmd/server
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -buildvcs=false -trimpath -ldflags="-s -w -X main.version=0.13.2-farman-mcp.8-candidate" -o rmm-server ./cmd/server
           sha256sum rmm-server | tee SHA256SUMS
           go version -m rmm-server | tee build-info.txt
           git diff --stat
@@ -110,7 +113,7 @@ jobs:
           docker build -t farman-server:ci-candidate image-candidate 2>&1 | tee image-candidate-build.log
           test "$(docker image inspect --format '{{.Config.User}}' farman-server:ci-candidate)" = '10001:10001'
           docker run --rm --network none farman-server:ci-candidate -version | tee image-candidate-version.log
-          grep -F '0.13.2-farman-mcp.7-candidate' image-candidate-version.log
+          grep -F '0.13.2-farman-mcp.8-candidate' image-candidate-version.log
           docker save farman-server:ci-candidate | gzip -n > farman-server-candidate.tar.gz
           sha256sum farman-server-candidate.tar.gz > farman-server-candidate.tar.gz.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -187,6 +190,7 @@ jobs:
           python3 extensions/openrmm/branding/apply.py upstream --check
           python3 extensions/openrmm/branding/apply.py upstream
           test "$(git -C upstream diff --name-only | wc -l)" -eq 4
+          python3 extensions/openrmm/workspace-review/apply.py upstream
           git -C upstream diff --exit-code -- LICENSE
           cd upstream/openrmm
           npm ci
