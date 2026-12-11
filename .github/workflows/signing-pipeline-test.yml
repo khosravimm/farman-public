@@ -1,0 +1,56 @@
+name: Farman signing pipeline verification
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/signing-pipeline-test.yml'
+      - 'tools/test_release_signing_pipeline.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ephemeral-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: openrmm-project/openrmm
+          ref: 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48701219052
+          artifact-ids: 16481137511
+          path: draft
+      - name: Recheck exact payload and build upstream signer
+        env:
+          MANIFEST_SHA: 6345644610664a0f59c225bed56f969defbcdd02fb0f5e481ca743cfeab0d180
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          test "$(sha256sum draft/release/SHA256SUMS | cut -d' ' -f1)" = "$MANIFEST_SHA"
+          PYTHONPATH=tools python3 - <<'PY'
+          from pathlib import Path
+          from release_common import EXPECTED, META, read_manifest
+          p=Path('draft/release')
+          required=EXPECTED|META|{'FARMAN-RELEASE.json','LICENSE','THIRD_PARTY_NOTICES'}
+          assert set(read_manifest(p))==required
+          assert {x.name for x in p.iterdir()}==required|{'SHA256SUMS'}
+          assert all(x.is_file() and not x.is_symlink() for x in p.iterdir())
+          PY
+          (cd upstream && go test ./cmd/rmm-sign -count=1 && go build -buildvcs=false -o "$RUNNER_TEMP/rmm-sign" ./cmd/rmm-sign)
+      - name: Test native signing and independent verification with ephemeral keys
+        run: |
+          set -euo pipefail
+          python3 tools/test_release_signing_pipeline.py "$RUNNER_TEMP/rmm-sign" draft/release
