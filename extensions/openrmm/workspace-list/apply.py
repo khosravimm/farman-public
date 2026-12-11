@@ -26,6 +26,14 @@ def main(root):
     s=once(s,'case "query_device":\n\t\treturn models.PermDevicesView, true','case "list_workspace_files":\n\t\treturn models.PermDevicesFiles, true\n\tcase "query_device":\n\t\treturn models.PermDevicesView, true')
     s=once(s,'case "query_device":\n\t\treturn queryDevice(ctx, tc, args), true','case "list_workspace_files":\n\t\treturn farmanListWorkspaceFiles(ctx, tc, args), true\n\tcase "query_device":\n\t\treturn queryDevice(ctx, tc, args), true')
     p.write_bytes(s.encode())
+    # Extend the upstream exact-name allowlist for this single read-only alias.
+    # All other autonomous classes and change-tool assertions remain unchanged.
+    p=root/"internal/ai/autonomy_test.go"
+    raw=p.read_bytes()
+    if hashlib.sha1(f"blob {len(raw)}\0".encode()+raw).hexdigest()!="70c67ace6c48296648b3c1a6780cc8bc96b6d8ce":
+        raise ValueError("unexpected pinned autonomy_test.go")
+    s=once(raw.decode(),'name != "query_device" && name != "run_preapproved_action"','name != "query_device" && name != "list_workspace_files" && name != "run_preapproved_action"')
+    p.write_bytes(s.encode())
     for name in ("farman_list_workspace.go","farman_list_workspace_test.go"):
         (root/"internal/ai"/name).write_bytes((HERE/name).read_bytes())
     print("Farman dedicated metadata workspace tool applied")
