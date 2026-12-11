@@ -1,0 +1,12 @@
+# Use only after signature/completeness gate and canary trust acceptance.
+# Add AFTER the upstream prod/images/local-db files.
+# A new release-specific volume preserves the previous feed for rollback.
+services:
+  artifacts:
+    image: ${OPENRMM_ARTIFACTS_IMAGE:?explicit verified release image required}
+  frontend:
+    volumes:
+      - rmm_dl:/usr/share/nginx/dl:ro
+volumes:
+  rmm_dl:
+    name: ${FARMAN_RELEASE_VOLUME:?explicit new release-specific volume required}

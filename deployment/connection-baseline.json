@@ -1,0 +1,6 @@
+{
+  "canonical": {
+    "endpoint": "https://farman.example.invalid/mcp"
+  },
+  "status": "example-only"
+}

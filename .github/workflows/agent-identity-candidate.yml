@@ -1,0 +1,113 @@
+name: Farman agent identity candidate
+on:
+  push:
+    branches: [build/farman-agent-identity]
+    paths:
+      - 'extensions/openrmm/identity/**'
+      - '.github/workflows/agent-identity-candidate.yml'
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  agent-identity:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Preserve source bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: openrmm-project/openrmm
+          ref: 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Apply and test native identity report
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          python extensions/openrmm/identity/apply.py upstream
+          python extensions/openrmm/workspace/apply.py upstream --agent
+          cd upstream
+          gofmt -w cmd/agent/farman_identity*.go cmd/agent/farman_workspace*.go cmd/agent/devicequery.go internal/protocol/devicequery*.go internal/farmanworkspace/*.go
+          go test ./internal/farmanworkspace ./internal/protocol -count=1
+          go test ./cmd/agent -run '^TestFarman(ExecutionIdentity|IdentityInSystemQuery|WorkspaceQuery)$' -v -count=1
+          mkdir -p candidate
+          os="$(go env GOOS)"
+          arch="$(go env GOARCH)"
+          binary="farman-agent-${os}-${arch}"
+          if [ "$os" = windows ]; then binary="$binary.exe"; fi
+          CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-X main.agentVersion=0.13.3-farman.3" -o "candidate/$binary" ./cmd/agent
+          "candidate/$binary" -print-version | tr -d '\r' | grep -Fx 0.13.3-farman.3
+          "candidate/$binary" -check-upgrade-from 0.13.2
+          cp LICENSE candidate/LICENSE
+          python -c 'import hashlib,pathlib; p=pathlib.Path("candidate"); files=sorted(p.iterdir()); (p/"SHA256SUMS").write_text("".join(hashlib.sha256(f.read_bytes()).hexdigest()+"  "+f.name+"\n" for f in files),encoding="ascii")'
+          git diff --exit-code -- LICENSE
+      - name: Verify privileged Linux identity in ephemeral CI runner
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd upstream
+          go test -c -o "$RUNNER_TEMP/farman-identity.test" ./cmd/agent
+          sudo -n "$RUNNER_TEMP/farman-identity.test" -test.run '^TestFarman(ExecutionIdentity|IdentityInSystemQuery)$' -test.v | tee candidate/root-identity-test.log
+          grep -F 'effective_uid:0 is_root:true' candidate/root-identity-test.log
+          grep -F 'PASS' candidate/root-identity-test.log
+      - name: Test native signing contract with ephemeral keys
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd upstream
+          go test ./cmd/rmm-sign -count=1
+          go build -o "$RUNNER_TEMP/rmm-sign" ./cmd/rmm-sign
+          python ../tools/test_agent_signature.py "$RUNNER_TEMP/rmm-sign" candidate/farman-agent-linux-amd64 | tee candidate/signature-test.log
+      - name: Mark unsigned lab-only candidate
+        shell: bash
+        run: |
+          printf '%s\n' 'UNSIGNED candidate; isolated lab evaluation only. Not an update feed or installer. Do not replace enrolled agents or alter trusted keys.' > upstream/candidate/STATUS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-agent-identity-${{ matrix.os }}-unsigned-candidate
+          path: upstream/candidate
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Build alternate architecture candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd upstream
+          os="$(go env GOOS)"
+          native="$(go env GOARCH)"
+          case "$native" in
+            amd64) arch=arm64 ;;
+            arm64) arch=amd64 ;;
+            *) echo "Unsupported runner architecture"; exit 1 ;;
+          esac
+          mkdir -p candidate-cross
+          binary="farman-agent-${os}-${arch}"
+          if [ "$os" = windows ]; then binary="$binary.exe"; fi
+          GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-X main.agentVersion=0.13.3-farman.3" -o "candidate-cross/$binary" ./cmd/agent
+          go version -m "candidate-cross/$binary" | tee candidate-cross/build-info.txt
+          cp LICENSE candidate-cross/LICENSE
+          python -c 'import hashlib,pathlib; p=pathlib.Path("candidate-cross"); files=sorted(p.iterdir()); (p/"SHA256SUMS").write_text("".join(hashlib.sha256(f.read_bytes()).hexdigest()+"  "+f.name+"\n" for f in files),encoding="ascii")'
+          printf '%s\n' 'UNSIGNED cross-compiled candidate. Native execution NOT tested. Do not deploy.' > candidate-cross/STATUS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-agent-identity-${{ matrix.os }}-alternate-arch-unsigned-candidate
+          path: upstream/candidate-cross
+          if-no-files-found: error
+          retention-days: 14

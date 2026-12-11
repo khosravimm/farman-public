@@ -1,0 +1,87 @@
+name: Farman remote capability acceptance
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  native-agent:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: openrmm-project/openrmm
+          ref: 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify native terminal relay and bounded workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          (cd extensions/fileworkspace && go test -v -count=1 ./... && go vet ./...)
+          cd upstream
+          go test ./cmd/agent -run '^TestTerminalDialsConfiguredRelay$' -v -count=1 | tee terminal-test.log
+          grep -F -- '--- PASS: TestTerminalDialsConfiguredRelay' terminal-test.log
+  native-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: rmm
+          POSTGRES_PASSWORD: rmm
+          POSTGRES_DB: rmm_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rmm -d rmm_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RMM_TEST_DATABASE_URL: postgres://rmm:rmm@localhost:5432/rmm_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: openrmm-project/openrmm
+          ref: 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify native remote session authorization and lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test ./internal/api -run '^Test(StartRemoteRefusesTheSameOperatorTwiceOnOneDevice|RemoteE2EFullLifecycle)$' -v -count=1 | tee remote-test.log
+          grep -F -- '--- PASS: TestStartRemoteRefusesTheSameOperatorTwiceOnOneDevice' remote-test.log
+          grep -F -- '--- PASS: TestRemoteE2EFullLifecycle' remote-test.log
+  acceptance:
+    runs-on: ubuntu-latest
+    needs: [native-agent, native-api]
+    if: always()
+    steps:
+      - name: Enforce aggregate gate
+        env:
+          AGENT: ${{ needs.native-agent.result }}
+          API: ${{ needs.native-api.result }}
+        run: |
+          test "$AGENT" = success
+          test "$API" = success
+          echo REMOTE_NATIVE_BASELINE_PASS

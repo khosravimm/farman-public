@@ -1,0 +1,203 @@
+name: Farman OAuth and skill candidate
+on:
+  push:
+    branches: [build/mcp-oauth-discovery]
+    paths:
+      - 'extensions/**'
+      - 'agent-plugin/**'
+      - 'tools/build_agent_skill.py'
+      - '.github/workflows/oauth-skill-candidate.yml'
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: rmm
+          POSTGRES_PASSWORD: rmm
+          POSTGRES_DB: rmm_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rmm -d rmm_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RMM_TEST_DATABASE_URL: postgres://rmm:rmm@localhost:5432/rmm_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: openrmm-project/openrmm
+          ref: 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify and apply the candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          test "$(git -C upstream hash-object internal/mcpserver/mcpserver.go)" = 3baff378b0be1d0035f37887368d61af69b9caaa
+          cp extensions/openrmm/mcp-dual-era/mcpserver.go upstream/internal/mcpserver/mcpserver.go
+          cp extensions/openrmm/mcp-dual-era/mcpserver_modern_test.go upstream/internal/mcpserver/mcpserver_modern_test.go
+          python3 extensions/openrmm/oauth-discovery/apply.py upstream
+          python3 extensions/openrmm/workspace/apply.py upstream --server
+          cp extensions/openrmm/oauth-discovery/farman_oauth_discovery_test.go upstream/internal/api/farman_oauth_discovery_test.go
+          cd upstream
+          gofmt -w internal/api/api.go internal/api/api_oauth.go internal/api/api_oauth_sso.go internal/api/farman_oauth_discovery_test.go
+          export GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
+          go version
+          go get github.com/modelcontextprotocol/go-sdk@v1.9.1
+          go mod verify
+          gofmt -w internal/mcpserver/mcpserver.go internal/mcpserver/mcpserver_modern_test.go
+          go test -p 2 ./internal/mcpserver -count=1 -v | tee mcp-test.log
+          if grep -q -- '--- SKIP: TestMCP.*Integration' mcp-test.log; then exit 1; fi
+          go test -p 2 ./internal/api -run 'TestFarman' -count=1 -v | tee oauth-test.log
+          if grep -q -- '--- SKIP: TestFarman' oauth-test.log; then exit 1; fi
+          gofmt -w internal/store/store_oauth.go internal/store/farman_oauth_binding_test.go internal/store/migrations.go
+          go test -p 2 ./internal/store -run 'TestFarmanOAuthResourceClientBindingIntegration|TestDisabledUserCannotUseOAuthCredentialsIntegration|TestEveryMigrationFileIsRegistered|TestMigrationFilesAreSeparatedFromSnapshot|TestMigrationsPostgres' -count=1 -v | tee oauth-store-test.log
+          if grep -q -- '--- SKIP: Test' oauth-store-test.log; then exit 1; fi
+          go test -p 2 ./internal/protocol -count=1
+          go test -p 2 ./internal/api ./internal/ai -count=1
+          go test -race -p 2 ./internal/mcpserver -count=1
+          go vet ./internal/mcpserver
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -p 2 -buildvcs=false -trimpath -ldflags="-s -w -X main.version=0.13.2-farman-mcp.5-candidate" -o rmm-server ./cmd/server
+          sha256sum rmm-server | tee SHA256SUMS
+          go version -m rmm-server | tee build-info.txt
+          git diff --stat
+          echo STAGING_MCP_BUILD_PASS
+      - name: Package server candidate using the pinned upstream runtime
+        shell: bash
+        env:
+          DOCKER_BUILDKIT: '0'
+        run: |
+          set -euo pipefail
+          mkdir -p image-candidate
+          (cd upstream && sha256sum -c SHA256SUMS)
+          install -m 0755 upstream/rmm-server image-candidate/rmm-server
+          cp upstream/LICENSE upstream/THIRD_PARTY_NOTICES image-candidate/
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path("upstream/Dockerfile").read_text()
+          alpine = next(line for line in source.splitlines() if line.startswith("ARG ALPINE_IMAGE="))
+          start = "FROM ${ALPINE_IMAGE} AS server"
+          end = "# The signed update artifacts,"
+          assert source.count(start) == 1 and source.count(end) == 1
+          stage = source.split(start, 1)[1].split(end, 1)[0]
+          old = "COPY --from=server-build --chown=10001:10001 /out/rmm-server /usr/local/bin/rmm-server"
+          assert stage.count(old) == 1
+          stage = stage.replace(old, "COPY --chown=10001:10001 rmm-server /usr/local/bin/rmm-server")
+          Path("image-candidate/Dockerfile").write_text(alpine + "\n" + start + stage, encoding="utf-8")
+          PY
+          docker build -t farman-server:ci-candidate image-candidate 2>&1 | tee image-candidate-build.log
+          test "$(docker image inspect --format '{{.Config.User}}' farman-server:ci-candidate)" = '10001:10001'
+          docker run --rm --network none farman-server:ci-candidate -version | tee image-candidate-version.log
+          grep -F '0.13.2-farman-mcp.5-candidate' image-candidate-version.log
+          docker save farman-server:ci-candidate | gzip -n > farman-server-candidate.tar.gz
+          sha256sum farman-server-candidate.tar.gz > farman-server-candidate.tar.gz.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-server-container-candidate
+          path: |
+            farman-server-candidate.tar.gz
+            farman-server-candidate.tar.gz.sha256
+            image-candidate/Dockerfile
+            image-candidate-build.log
+            image-candidate-version.log
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-oauth-linux-amd64-candidate
+          path: |
+            upstream/rmm-server
+            upstream/SHA256SUMS
+            upstream/build-info.txt
+            upstream/mcp-test.log
+            upstream/oauth-test.log
+            upstream/oauth-store-test.log
+            upstream/go.mod
+            upstream/go.sum
+          if-no-files-found: error
+          retention-days: 14
+  skill-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate official schemas and deterministic skill package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/farman-schemas
+          for name in plugin mcp; do
+            curl --fail --silent --show-error --location --max-time 30 "https://agent-plugins.org/schemas/1.0.0/$name.schema.json" -o "/tmp/farman-schemas/$name.schema.json"
+          done
+          sha256sum /tmp/farman-schemas/*.json
+          python3 -m venv /tmp/farman-skill-venv
+          /tmp/farman-skill-venv/bin/pip install jsonschema==4.23.0
+          /tmp/farman-skill-venv/bin/python tools/build_agent_skill.py --schema-dir /tmp/farman-schemas --out dist
+          /tmp/farman-skill-venv/bin/python tools/build_agent_skill.py --schema-dir /tmp/farman-schemas --out /tmp/farman-skill-second
+          cmp dist/*.zip /tmp/farman-skill-second/*.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-agent-skill-candidate
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  console-brand:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: openrmm-project/openrmm
+          ref: 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          path: upstream
+          persist-credentials: false
+      - name: Apply and verify Farman console branding
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C upstream rev-parse HEAD)" = 076bd755064916ab6fa2db6bc9c5a948eb1cc50d
+          python3 extensions/openrmm/branding/apply.py upstream --check
+          python3 extensions/openrmm/branding/apply.py upstream
+          test "$(git -C upstream diff --name-only | wc -l)" -eq 4
+          git -C upstream diff --exit-code -- LICENSE
+          cd upstream/openrmm
+          npm ci
+          npm test
+          npm run build
+          grep -F 'فرمان | Farman · Console' dist/index.html
+          grep -F 'assets/farman-mark.svg' dist/index.html
+          test -f dist/assets/farman-mark.svg
+          node scripts/smoke.mjs
+        env:
+          OPENRMM_REQUIRE_BROWSER: '1'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-console-brand-candidate
+          path: |
+            upstream/openrmm/dist
+            upstream/LICENSE
+          if-no-files-found: error
+          retention-days: 14

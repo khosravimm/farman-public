@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "farman",
+  "version": "0.1.2",
+  "description": "Farman authorized device operations; configure your own MCP endpoint. Development candidate."
+}

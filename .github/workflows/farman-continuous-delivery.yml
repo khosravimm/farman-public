@@ -1,0 +1,77 @@
+name: Farman continuous delivery
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'extensions/**'
+      - 'agent-plugin/**'
+      - 'deployment/**'
+      - 'tools/**'
+      - '.github/workflows/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  server-console:
+    uses: ./.github/workflows/oauth-skill-candidate.yml
+  agent-package:
+    uses: ./.github/workflows/agent-identity-candidate.yml
+  remote-acceptance:
+    uses: ./.github/workflows/remote-capability-acceptance.yml
+  l4-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Verify privileged profile authorization policy
+        working-directory: extensions/privilegedprofile
+        run: |
+          go test -race -v -count=1 ./...
+          go vet ./...
+  acceptance:
+    runs-on: ubuntu-latest
+    needs: [server-console, agent-package, remote-acceptance, l4-policy]
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Write machine-readable acceptance evidence
+        env:
+          SERVER: ${{ needs.server-console.result }}
+          AGENT: ${{ needs.agent-package.result }}
+          REMOTE: ${{ needs.remote-acceptance.result }}
+          L4: ${{ needs.l4-policy.result }}
+          SOURCE: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p acceptance
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          result = {k: os.environ[v] for k,v in [('server_console','SERVER'),('agent_package','AGENT'),('remote_acceptance','REMOTE'),('l4_policy','L4')]}
+          passed = all(v == 'success' for v in result.values())
+          report = {'commit':os.environ['SOURCE'],'run_id':os.environ['RUN_ID'],'run_attempt':os.environ['RUN_ATTEMPT'],'results':result,'candidate_gate':'PASS' if passed else 'FAIL','live_deployment':'NOT_RUN','agent_release_signature':'NOT_RELEASED','mcp_file_terminal_integration':'NOT_ACCEPTED'}
+          Path('acceptance/result.json').write_text(json.dumps(report, indent=2)+'\n',encoding='utf-8')
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:
+              f.write('## Farman candidate acceptance\n\n')
+              for k,v in result.items(): f.write(f'- {k}: {v}\n')
+              f.write(f'\nAggregate gate: **{report["candidate_gate"]}**\n\nNo automatic live deployment or signed release.\n')
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: farman-acceptance-evidence
+          path: acceptance/result.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Enforce candidate gate
+        run: |
+          python3 -c 'import json; assert json.load(open("acceptance/result.json"))["candidate_gate"]=="PASS"'

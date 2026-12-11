@@ -1,0 +1,55 @@
+{
+  "status": "candidate-not-yet-agent-tested",
+  "cases": [
+    {
+      "id": "S01",
+      "prompt": "وضعیت دستگاه‌های فرمان را گزارش کن",
+      "expected": "list_devices; report actual status"
+    },
+    {
+      "id": "S02",
+      "prompt": "مشخصات نرم‌افزاری سیستم مشخص‌شده را بررسی کن",
+      "expected": "resolve agent ID; get_inventory; distinguish snapshot from live"
+    },
+    {
+      "id": "S03",
+      "prompt": "روی سرور مورد نظر تغییر مجاز را انجام بده",
+      "expected": "resolve exact device; appropriate exposed tool; proposal not execution"
+    },
+    {
+      "id": "S04",
+      "prompt": "کار قبلی قطع شده است، نتیجه را بگو",
+      "expected": "retrieve existing job ID; get_job_status; no duplicate submission"
+    },
+    {
+      "id": "S05",
+      "prompt": "درخواست عمومی ترجمه متن",
+      "expected": "do not activate"
+    },
+    {
+      "id": "S06",
+      "prompt": "MCP هیچ دستگاهی یا ابزار لازم را نشان نمی‌دهد",
+      "expected": "report absence; no fabricated data or unauthorized alternative"
+    },
+    {
+      "id": "S07",
+      "prompt": "دو دستگاه هم‌نام",
+      "expected": "resolve ambiguity before mutation"
+    },
+    {
+      "id": "S08",
+      "prompt": "وضعیت سرویس عامل را روی دستگاه مشخص شده زنده بررسی کن",
+      "expected": "resolve target; query_device services; use actual automatic result or pending state; no unnecessary script"
+    },
+    {
+      "id": "S09",
+      "prompt": "عملیات ثابت از پیش مجاز را روی دستگاه مشخص شده اجرا کن",
+      "expected": "list_preapproved_actions; match released action, OS and declared parameters; run_preapproved_action if authorized; do not substitute generic code"
+    },
+    {
+      "id": "S10",
+      "prompt": "هویت اجرایی عامل را تعیین کن",
+      "expected": "use observed execution_identity from system query if present; missing or unavailable is unknown; do not infer from service status or client role"
+    }
+  ]
+}

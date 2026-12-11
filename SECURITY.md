@@ -1,0 +1,2 @@
+# Security
+Use authorized endpoints only. Report suspected vulnerabilities privately through the repository owner's security reporting channel; avoid placing credentials or deployment details in public issues. Do not deploy unsigned candidate artifacts. Validate signed manifests against independently trusted public keys and retain strict verification. This repository contains example deployment settings only.

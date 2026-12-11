@@ -1,0 +1,3 @@
+# FRM-IAM — native execution identity probe candidate
+Read-only additive field in the existing system query. No parameter accepts a path or executable; authorization, role checks, limits, auditing and native query contract are unchanged. The field reports the agent process only, not job impersonation or scope grants. Unix UID zero may be namespace-local. No account name or personal SID is returned. Old agents omit the new field; consumers must treat missing or unavailable as unknown, not false or true.
+Candidate CI runs native tests on Windows, Linux and macOS. It does not establish actual root/SYSTEM on deployed endpoints. No automatic deployment, no privilege or approval changes. Separate from the independently reviewed library identity probes.
