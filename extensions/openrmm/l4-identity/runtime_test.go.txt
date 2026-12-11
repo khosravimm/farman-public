@@ -1,6 +1,12 @@
 package ai
 import (
  "testing"
+ "encoding/json"
+ "os"
+ "path/filepath"
+ "time"
+ "strings"
+ profile "github.com/p1ngu/rmm/internal/farmanprivilegedprofile"
  "github.com/p1ngu/rmm/internal/models"
 )
 func TestFarmanIdentityDiagnosticExact(t *testing.T){
@@ -11,4 +17,26 @@ func TestFarmanIdentityDiagnosticExact(t *testing.T){
  changed=*sc;changed.DefaultArgs="fixture";if farmanIdentityDiagnostic(&changed){t.Fatal("args accepted")}
  }
  if farmanIdentityDiagnostic(nil)||farmanIdentityDiagnostic(&models.Script{Shell:"sh",Body:"echo fixture"}){t.Fatal("nonidentity body accepted")}
+}
+
+func TestFarmanIdentityGateNativeDispatchE2E(t *testing.T){
+ f:=newAutonomyFixture(t)
+ sc:=f.releasedScript(t,"$ErrorActionPreference = 'Stop'\n$id = [System.Security.Principal.WindowsIdentity]::GetCurrent()\ntry { [pscustomobject]@{sid=$id.User.Value;is_system=($id.User.Value -eq 'S-1-5-18')} | ConvertTo-Json -Compress } finally { $id.Dispose() }",nil)
+ tc:=f.tc(ChannelMCP,models.PermMCPAutonomyRun)
+ p:=filepath.Join(t.TempDir(),"identity.json")
+ t.Setenv("FARMAN_L4_IDENTITY_POLICY_FILE",p)
+ t.Setenv("FARMAN_L4_ENVIRONMENT","lab")
+ g:=profile.IdentityGrant{Grant:profile.Grant{ID:"fixture-identity",Principal:"mcp:"+f.scoped,DeviceID:f.device,Environment:"lab",ExpiresAt:time.Now().Add(time.Hour),Operations:map[profile.Operation]bool{profile.ObserveIdentity:true}},ScriptID:sc.ID,ReleaseHash:sc.AIReleasedHash}
+ write:=func(g profile.IdentityGrant){t.Helper();b,e:=json.Marshal(profile.IdentityPolicy{Grants:[]profile.IdentityGrant{g}});if e!=nil{t.Fatal(e)};if e=os.WriteFile(p,b,0600);e!=nil{t.Fatal(e)}}
+ call:=func(tc ToolContext,agent,script string)map[string]any{return callTool(t,tc,"run_preapproved_action",map[string]any{"agent_id":agent,"script_id":script})}
+ deny:=func(out map[string]any){t.Helper();e,_:=out["error"].(string);if !strings.Contains(e,"L4 identity grant denied"){t.Fatal(out)}}
+ write(g)
+ if out:=call(tc,f.device,sc.ID);out["status"]!=models.JobCompleted||out["ran_automatically"]!=true{t.Fatal(out)}
+ g.Revoked=true;write(g);deny(call(tc,f.device,sc.ID))
+ g.Revoked=false;g.ExpiresAt=time.Now().Add(-time.Second);write(g);deny(call(tc,f.device,sc.ID))
+ g.ExpiresAt=time.Now().Add(time.Hour);write(g)
+ deny(call(tc,f.oldAgent,sc.ID))
+ shared:=tc;shared.ScopeUserID="";deny(call(shared,f.device,sc.ID))
+ other:=f.releasedScript(t,"Get-Date",nil);deny(call(tc,f.device,other.ID))
+ if len(f.agentRPC.dispatched())!=1{t.Fatal("denied dispatch reached fixture")}
 }

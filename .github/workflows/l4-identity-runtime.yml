@@ -48,6 +48,19 @@ jobs:
           python3 extensions/openrmm/l4-identity/apply.py upstream
           cd upstream
           go test -p 2 ./internal/farmanprivilegedprofile -v -count=1 | tee l4-policy.log
+          go test -p 2 ./internal/ai -run '^TestFarmanIdentityGateNativeDispatchE2E
+          go test -p 2 ./internal/api -run '^TestFarmanWorkspaceActionAuthorizationE2E$' -count=1 -v | tee l4-regression.log
+          grep -F -- '--- PASS: TestFarmanWorkspaceActionAuthorizationE2E' l4-regression.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: l4-identity-runtime-evidence
+          path: |
+            upstream/l4-policy.log
+            upstream/l4-regression.log
+            upstream/l4-dispatch.log
+          if-no-files-found: error
+ -count=1 -v | tee l4-dispatch.log
+          grep -F -- '--- PASS: TestFarmanIdentityGateNativeDispatchE2E' l4-dispatch.log
           go test -p 2 ./internal/ai ./internal/jobs ./internal/models -count=1
           go test -p 2 ./internal/api -run '^TestFarmanWorkspaceActionAuthorizationE2E$' -count=1 -v | tee l4-regression.log
           grep -F -- '--- PASS: TestFarmanWorkspaceActionAuthorizationE2E' l4-regression.log
