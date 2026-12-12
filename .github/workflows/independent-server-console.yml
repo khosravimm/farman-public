@@ -28,27 +28,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD:product)" = "$(jq -r .product_tree SOURCE.json)"
-          (cd product && go test ./internal/store -run '^TestFarmanMigration48PreservesLiveChecksum
-          mkdir -p "$RUNNER_TEMP/payload/console" "$RUNNER_TEMP/release"
-          (cd product && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w -X main.version=$version" -o "$RUNNER_TEMP/payload/rmm-server" ./cmd/server)
-          (cd product/openrmm && npm ci && npm run build && cp -a dist/. "$RUNNER_TEMP/payload/console/")
-          cp product/LICENSE product/THIRD_PARTY_NOTICES "$RUNNER_TEMP/payload/"
-          go version -m "$RUNNER_TEMP/payload/rmm-server" > "$RUNNER_TEMP/payload/server-build-info.txt"
-          "$RUNNER_TEMP/payload/rmm-server" -version
-          tar -C "$RUNNER_TEMP/payload" -czf "$RUNNER_TEMP/release/farman-server-console.tar.gz" .
-          jq --arg version "$version" --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
-            '{schema:1,version:$version,public_commit:$commit,engineering_revision:.engineering_revision,product_tree:.product_tree,run_id:$run,scope:"server-console-linux-amd64",agent_update_feed:false,deployment_authorized:false,status:"UNSIGNED_CANDIDATE"}' \
-            SOURCE.json > "$RUNNER_TEMP/release/RELEASE.json"
-          (cd "$RUNNER_TEMP/release" && sha256sum RELEASE.json farman-server-console.tar.gz > SHA256SUMS)
-          python3 tools/verify_server_console_draft.py "$RUNNER_TEMP/release" "$GITHUB_SHA" "$(git rev-parse HEAD:product)" "$(sha256sum "$RUNNER_TEMP/release/SHA256SUMS" | cut -d' ' -f1)"
-          git diff --exit-code
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: farman-server-console-unsigned-${{ github.sha }}
-          path: ${{ runner.temp }}/release/
-          if-no-files-found: error
-          retention-days: 30
- -count=1 -v)
+          (cd product && go test ./internal/store -run '^TestFarmanMigration48PreservesLiveChecksum$' -count=1 -v)
           version="0.13.3-farman.server-console.${GITHUB_SHA:0:12}"
           mkdir -p "$RUNNER_TEMP/payload/console" "$RUNNER_TEMP/release"
           (cd product && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w -X main.version=$version" -o "$RUNNER_TEMP/payload/rmm-server" ./cmd/server)
