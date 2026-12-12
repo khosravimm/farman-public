@@ -1,0 +1,64 @@
+name: Independent unsigned v4 release verification
+on:
+  push:
+    branches: [release/v4-verify]
+    paths: ['.github/workflows/verify-v4-exact.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Validate immutable source run and artifact identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/48769036445 | jq -e '.head_sha=="9e1b9154e9e03e66a8d7fa1907de8abf3e03bcf9" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/unsigned-release-draft-v4.yml"' >/dev/null
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/48769036445/artifacts | jq -e '.artifacts | any(.id==16514191330 and .name=="farman-0.13.3-farman.4-unsigned-release-draft" and .digest=="sha256:2371cc37aa86bab144c9b8d05cd0aebb87484a0907c6f4ef6f5d7fe0f8f2d1a0" and .expired==false)' >/dev/null
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 48769036445
+          artifact-ids: '16514191330'
+          path: draft
+      - name: Recompute payload hashes in a separate clean runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee verification.json
+          import hashlib,json,re
+          from pathlib import Path
+          r=Path("draft/release")
+          def sha(p):
+              assert p.is_file() and not p.is_symlink()
+              with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+          manifest=sha(r/"SHA256SUMS")
+          assert manifest=="dbbf14453f313dd34b1b23054a8bcc02d782178ff6faef13d1453c85dc2701c3"
+          rows={}
+          for line in (r/"SHA256SUMS").read_text("ascii").splitlines():
+              m=re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_.-]+)",line)
+              assert m and m[2] not in rows
+              assert sha(r/m[2])==m[1],m[2]
+              rows[m[2]]=m[1]
+          expected={f"rmm-{kind}-{os}-{arch}"+(".exe" if os=="windows" else "") for kind in ("agent","remote") for os in ("windows","linux","darwin") for arch in ("amd64","arm64")}
+          expected|={f"rmm-remote-darwin-{arch}{s}.app.tar.gz" for arch in ("amd64","arm64") for s in ("",".adhoc")}
+          required=expected|{"install.sh","install.ps1","uninstall.sh","SBOM.spdx.json","LICENSE","THIRD_PARTY_NOTICES","FARMAN-RELEASE.json"}
+          assert set(rows)==required and {p.name for p in r.iterdir()}==required|{"SHA256SUMS"}
+          meta=json.loads((r/"FARMAN-RELEASE.json").read_text())
+          agents={n:"0.13.3-farman.4" for n in required if n.startswith("rmm-agent-")}
+          assert meta["status"]=="RELEASE_CANDIDATE" and meta["version"]=="0.13.3-farman.4" and meta["source_commit"]=="9e1b9154e9e03e66a8d7fa1907de8abf3e03bcf9" and meta["candidate_run"]==48769036445
+          assert meta["agent_versions"]==agents and meta["agent_sha256"]=={n:rows[n] for n in agents}
+          assert meta["deployment_authorized"] is False
+          sbom=json.loads((r/"SBOM.spdx.json").read_text());assert sbom["spdxVersion"].startswith("SPDX-") and sbom["packages"]
+          print(json.dumps({"result":"PASS_INDEPENDENT_UNSIGNED_PAYLOAD","run":48769036445,"artifact":16514191330,"manifest_sha256":manifest,"files":len(rows),"version":meta["version"],"signed":False,"deployment_authorized":False},indent=2))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: independent-v4-verification
+          path: verification.json
+          if-no-files-found: error
+          retention-days: 30
