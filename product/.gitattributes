@@ -1,0 +1,3 @@
+# Applied migration checksums bind the exact embedded SQL bytes.
+# Do not normalize these files when checking out on Windows or Linux.
+internal/store/migrations/*.sql -text
