@@ -1,0 +1,790 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+env:
+  GO_VERSION: '1.26.11'
+
+jobs:
+  gates:
+    name: Release gates
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: rmm
+          POSTGRES_PASSWORD: rmm
+          POSTGRES_DB: rmm_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U rmm -d rmm_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RMM_TEST_DATABASE_URL: postgres://rmm:rmm@localhost:5432/rmm_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # Take the newest patch of that minor. Without this, setup-go reuses the
+          # Go baked into the runner image, which is how CI kept building on a
+          # release that already had published security fixes.
+          check-latest: true
+          # Restores nothing: the Actions cache is written by branch runs, which
+          # run code (tests, npm packages, actions) that the release, its build
+          # and its signing key need not trust.
+          cache: false
+      - name: Validate tag and main ancestry
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]
+          tag_commit="$(git rev-list -n1 "$GITHUB_REF_NAME")"
+          test "$(git rev-parse HEAD)" = "$tag_commit"
+          git merge-base --is-ancestor "$tag_commit" origin/main
+      # The release body and the Discord announcement come from this section.
+      # A stable tag without one fails here, before anyone is asked to approve.
+      - name: The CHANGELOG has this release
+        run: python3 .github/scripts/release-announcement.py notes "${GITHUB_REF_NAME#v}" > /dev/null
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test -race ./... -count=1
+      - name: Build validation
+        run: |
+          CGO_ENABLED=0 go build ./cmd/server
+          CGO_ENABLED=0 go build ./cmd/agent
+      - name: Migration gates
+        run: go test ./internal/store -run 'Test(CanonicalSchemaCopy|MigrationsPostgres)$' -count=1
+      - name: Installer and operational script gates
+        run: |
+          bash -n deploy/public/install.sh
+          shellcheck -x deploy/public/install.sh deploy/ops/*.sh
+          for script in deploy/ops/*.sh; do bash -n "$script"; done
+      - name: Deployment and frontend gates
+        run: |
+          docker compose --env-file .env.example -f docker-compose.yml config --quiet
+          docker compose --env-file deploy/.env.example -f deploy/docker-compose.prod.yml config --quiet
+          image='nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10'
+          docker run --rm --add-host server:127.0.0.1 -v "$PWD/deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro" "$image" nginx -t
+          docker run --rm --add-host server:127.0.0.1 -e OPENRMM_BASE_PATH=/ -e EDGE_SUBNET=172.30.240.0/24 -e OPENRMM_TRUSTED_PROXY=127.0.0.1 -e NGINX_ENVSUBST_FILTER='^(OPENRMM_BASE_PATH|EDGE_SUBNET|OPENRMM_TRUSTED_PROXY)$' -v "$PWD/deploy/nginx.prod.conf:/etc/nginx/templates/default.conf.template:ro" "$image" nginx -t
+          npm --prefix openrmm ci
+          npm --prefix openrmm test
+          npm --prefix openrmm run build
+
+  installer-windows:
+    name: Windows installer gate
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # Take the newest patch of that minor. Without this, setup-go reuses the
+          # Go baked into the runner image, which is how CI kept building on a
+          # release that already had published security fixes.
+          check-latest: true
+          # Restores nothing: the Actions cache is written by branch runs, which
+          # run code (tests, npm packages, actions) that the release, its build
+          # and its signing key need not trust.
+          cache: false
+      - name: Parse installer
+        shell: pwsh
+        run: |
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path deploy/public/install.ps1), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { $errors | Format-List; exit 1 }
+      - name: Build rmm-sign
+        shell: pwsh
+        run: go build -buildvcs=false -o rmm-sign.exe ./cmd/rmm-sign
+      # The installer verifies Ed25519 in-process (no OpenSSL); cross-check that
+      # embedded verifier against the real signer on both PowerShell editions.
+      - name: Exercise embedded Ed25519 verifier (PowerShell 7)
+        shell: pwsh
+        run: ./scripts/test-installer-verifier.ps1 -SignExe ./rmm-sign.exe
+      - name: Exercise embedded Ed25519 verifier (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/test-installer-verifier.ps1 -SignExe ./rmm-sign.exe
+
+  installer-macos:
+    name: macOS installer gate
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # Take the newest patch of that minor. Without this, setup-go reuses the
+          # Go baked into the runner image, which is how CI kept building on a
+          # release that already had published security fixes.
+          check-latest: true
+          # Restores nothing: the Actions cache is written by branch runs, which
+          # run code (tests, npm packages, actions) that the release, its build
+          # and its signing key need not trust.
+          cache: false
+      - run: brew install openssl@3 shellcheck
+      - name: Validate installer
+        run: |
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          openssl version | grep -E '^OpenSSL ([3-9]|[1-9][0-9])\.'
+          bash -n deploy/public/install.sh
+          shellcheck deploy/public/install.sh
+          tmp="$(mktemp -d)"
+          go build -buildvcs=false -o "$tmp/rmm-sign" ./cmd/rmm-sign
+          keys="$("$tmp/rmm-sign" -gen-key)"
+          public_line="${keys%%$'\n'*}"
+          private_line="${keys#*$'\n'}"
+          public_key="${public_line#*=}"
+          export RMM_SIGNING_KEY="${private_line#*=}"
+          printf 'macOS installer signature test' > "$tmp/artifact"
+          "$tmp/rmm-sign" "$tmp/artifact" >/dev/null
+          read -r format signature < "$tmp/artifact.sig"
+          test "$format" = rmm-ed25519-sha256-v1
+          printf '\060\052\060\005\006\003\053\145\160\003\041\000' > "$tmp/public.der"
+          printf '%s' "$public_key" | openssl base64 -d -A >> "$tmp/public.der"
+          printf '%s' "$signature" | openssl base64 -d -A > "$tmp/signature.bin"
+          openssl dgst -sha256 -binary "$tmp/artifact" > "$tmp/artifact.digest"
+          openssl pkeyutl -verify -pubin -inkey "$tmp/public.der" -keyform DER -rawin -in "$tmp/artifact.digest" -sigfile "$tmp/signature.bin"
+          # The manifest's P-256 signature, checked as install.sh checks it by
+          # the system's own openssl, which on macOS is LibreSSL.
+          /usr/bin/openssl version | grep -q LibreSSL
+          keys="$("$tmp/rmm-sign" -gen-key-p256)"
+          manifest_key="$(printf '%s\n' "$keys" | sed -n 's/^RMM_MANIFEST_PUBLIC_KEY=//p')"
+          export RMM_SIGNING_KEY_P256="$(printf '%s\n' "$keys" | sed -n 's/^RMM_SIGNING_KEY_P256=//p')"
+          printf 'macOS manifest signature test' > "$tmp/SHA256SUMS"
+          "$tmp/rmm-sign" -p256 "$tmp/SHA256SUMS" >/dev/null
+          read -r format signature < "$tmp/SHA256SUMS.p256.sig"
+          test "$format" = rmm-ecdsa-p256-sha256-v1
+          { echo "-----BEGIN PUBLIC KEY-----"; printf '%s\n' "$manifest_key" | fold -w 64; echo "-----END PUBLIC KEY-----"; } > "$tmp/manifest.pem"
+          printf '%s' "$signature" | /usr/bin/openssl base64 -d -A > "$tmp/manifest.sig"
+          /usr/bin/openssl dgst -sha256 -verify "$tmp/manifest.pem" -signature "$tmp/manifest.sig" "$tmp/SHA256SUMS"
+          printf 'changed' >> "$tmp/SHA256SUMS"
+          # Not "! cmd": errexit ignores a negated command, so it could never fail.
+          if /usr/bin/openssl dgst -sha256 -verify "$tmp/manifest.pem" -signature "$tmp/manifest.sig" "$tmp/SHA256SUMS"; then
+            echo "a changed manifest verified"; exit 1
+          fi
+
+  portable:
+    name: Portable release binaries
+    needs: [gates, installer-windows, installer-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # The jobs after this one take its artifact by ID, not by name: see sbom.
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      RMM_UPDATE_PUBLIC_KEY: ${{ secrets.RMM_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # Take the newest patch of that minor. Without this, setup-go reuses the
+          # Go baked into the runner image, which is how CI kept building on a
+          # release that already had published security fixes.
+          check-latest: true
+          # Restores nothing: the Actions cache is written by branch runs, which
+          # run code (tests, npm packages, actions) that the release, its build
+          # and its signing key need not trust.
+          cache: false
+      - run: test -n "$RMM_UPDATE_PUBLIC_KEY"
+      - name: Build agents and CGO-free sidecars
+        run: |
+          make dist-clean
+          make VERSION="${GITHUB_REF_NAME}" agent-dist
+          make remote-dist
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portable-binaries
+          path: |
+            deploy/public/rmm-agent-*
+            deploy/public/rmm-remote-*
+
+  macos-sidecar:
+    name: macOS sidecar (arm64 + amd64)
+    needs: [gates, installer-windows, installer-macos]
+    permissions:
+      contents: read
+    # One Apple Silicon runner builds both. Intel was dropped from the release
+    # when the macos-13 runners started queueing for ~24h and being cancelled,
+    # which blocked `publish` entirely — but an Intel RUNNER was never the only
+    # way to get an Intel binary: Xcode's SDK is universal, so clang cross-builds
+    # x86_64 from here. CI has been doing exactly that for every PR, so the
+    # release was shipping less than CI proved buildable, and Intel Macs were
+    # left with no remote module at all.
+    runs-on: macos-15
+    timeout-minutes: 30
+    # The jobs after this one take its artifact by ID, not by name: see sbom.
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    # The certificate and its password reach only the step that imports them;
+    # the job itself only learns whether an identity exists.
+    env:
+      HAS_APPLE_SIGNING: ${{ secrets.APPLE_SIGNING_P12 != '' }}
+      RMM_MACOS_CODESIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # Take the newest patch of that minor. Without this, setup-go reuses the
+          # Go baked into the runner image, which is how CI kept building on a
+          # release that already had published security fixes.
+          check-latest: true
+          # Restores nothing: the Actions cache is written by branch runs, which
+          # run code (tests, npm packages, actions) that the release, its build
+          # and its signing key need not trust.
+          cache: false
+      # The macOS signing identity, when the repository has one. Without it the
+      # bundle is ad-hoc signed exactly as before, so forks and PRs still build.
+      #
+      # A persistent identity is what makes a sidecar update keep its privacy
+      # grants: macOS ties Screen Recording and Accessibility to the code
+      # identity, and an ad-hoc signature changes it on every build, so each
+      # release asks the operator for permission again.
+      - name: Import the signing identity
+        if: env.HAS_APPLE_SIGNING == 'true'
+        env:
+          APPLE_SIGNING_P12: ${{ secrets.APPLE_SIGNING_P12 }}
+          APPLE_SIGNING_P12_PASSWORD: ${{ secrets.APPLE_SIGNING_P12_PASSWORD }}
+        run: |
+          set -eu
+          keychain="$RUNNER_TEMP/openrmm-signing.keychain-db"
+          # Random, ephemeral, and never leaves the runner: it only protects a
+          # keychain that is deleted when the job ends.
+          password="$(openssl rand -hex 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_SIGNING_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          # -x: the private key cannot be exported again from the keychain, so a
+          # later step can at most sign with it, never take it away.
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" \
+            -P "$APPLE_SIGNING_P12_PASSWORD" -T /usr/bin/codesign -x
+          rm -f "$RUNNER_TEMP/signing.p12"
+          # Without this, codesign blocks on a GUI prompt that no runner can answer.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain"
+      - name: Build and package macOS remote modules
+        run: |
+          set -eux
+          plist=cmd/rmm-remote/macapp/Info.plist
+          ldflags="-extldflags -Wl,-sectcreate,__TEXT,__info_plist,$plist"
+          # The oldest macOS the sidecar supports (Go's own floor), rather than
+          # the runner's release: see the macos-remote job env in ci.yml.
+          export MACOSX_DEPLOYMENT_TARGET=12.0
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -buildvcs=false -ldflags "$ldflags" -o rmm-remote-darwin-arm64 ./cmd/rmm-remote
+          # Cross-built here, not on an Intel runner: -arch x86_64 selects the
+          # slice of the same universal SDK. It cannot be executed on this
+          # machine, which is why the job verifies the architecture instead of
+          # running it.
+          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CC="clang -arch x86_64" go build -buildvcs=false -ldflags "$ldflags" -o rmm-remote-darwin-amd64 ./cmd/rmm-remote
+          for arch in arm64 amd64; do
+            scripts/build-macos-bundle.sh "$arch" "rmm-remote-darwin-$arch" "rmm-remote-darwin-$arch.app.tar.gz"
+          done
+      - name: Verify both slices are what they claim
+        run: |
+          set -eux
+          # A cross-build that silently produced two arm64 binaries would ship an
+          # Intel release that no Intel Mac can start, and nothing downstream
+          # would notice: the bundle unpacks, the signature verifies, and the
+          # sidecar simply never runs.
+          file rmm-remote-darwin-arm64 | grep -q 'arm64'
+          file rmm-remote-darwin-amd64 | grep -q 'x86_64'
+          # And that they start on the oldest macOS the release claims to support.
+          vtool -show-build rmm-remote-darwin-arm64 | grep -qE 'minos 12\.0$'
+          vtool -show-build rmm-remote-darwin-amd64 | grep -qE 'minos 12\.0$'
+          for arch in arm64 amd64; do
+            tar -tzf "rmm-remote-darwin-$arch.app.tar.gz" | grep -q 'RMMRemote.app/Contents/MacOS/rmm-remote'
+          done
+      # A silent fall back to ad-hoc signing is the failure worth catching here:
+      # the bundle still builds, still verifies, still installs — and every Mac
+      # in the fleet is asked for its privacy permissions again, because macOS
+      # sees a different application. Nothing downstream would notice.
+      - name: The bundle must carry the persistent identity
+        if: env.HAS_APPLE_SIGNING == 'true'
+        run: |
+          set -eux
+          work="$(mktemp -d)"
+          tar -xzf rmm-remote-darwin-arm64.app.tar.gz -C "$work"
+          app="$work/RMMRemote.app"
+          # Both streams: codesign splits its output between them in ways that
+          # differ by subcommand, and a capture that lands empty would make the
+          # ad-hoc test below pass by finding nothing — the exact failure this
+          # step exists to catch.
+          codesign -dvv "$app" > "$work/info" 2>&1
+          test -s "$work/info"
+          if grep -q 'Signature=adhoc' "$work/info"; then
+            echo "the bundle is ad-hoc signed: the identity was not used" >&2
+            exit 1
+          fi
+          # Written by the bundle script only when a real identity signed it.
+          test -f "$app/Contents/Resources/StableCodeIdentity"
+          # The designated requirement has to follow the CERTIFICATE. A cdhash
+          # requirement is bound to one build, which is the whole problem.
+          #
+          # "root" and "leaf" are both right, and which one appears says what
+          # signed it: a self-signed certificate IS the root of its own chain,
+          # while a Developer ID leaf sits under Apple's anchor. Asserting only
+          # "leaf" failed against a self-signed identity that had in fact signed
+          # correctly — so the assertion accepts either and rejects what actually
+          # matters, a requirement bound to this build's hash.
+          codesign -d -r- "$app" > "$work/req" 2>&1
+          test -s "$work/req"
+          grep -qE 'certificate (root|leaf)' "$work/req"
+          if grep -q 'cdhash' "$work/req"; then
+            echo "the requirement is bound to this build, not to the certificate" >&2
+            exit 1
+          fi
+      # The opt-out variant must really opt out. Ungated: it is built with or
+      # without a signing identity, and an ad-hoc bundle that still carried the
+      # certificate's marker would make the agent believe grants survive that
+      # macOS has already dropped.
+      - name: The ad-hoc variant must carry no identity
+        run: |
+          set -eux
+          for arch in arm64 amd64; do
+            work="$(mktemp -d)"
+            tar -xzf "rmm-remote-darwin-$arch.adhoc.app.tar.gz" -C "$work"
+            app="$work/RMMRemote.app"
+            codesign -dvv "$app" > "$work/info" 2>&1
+            test -s "$work/info"
+            grep -q 'Signature=adhoc' "$work/info"
+            grep -q 'Identifier=io.openrmm.remote' "$work/info"
+            test ! -e "$app/Contents/Resources/StableCodeIdentity"
+          done
+      - name: Remove the signing keychain
+        if: always() && env.HAS_APPLE_SIGNING == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/openrmm-signing.keychain-db" || true
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-sidecar
+          # fail on a missing file: an absent ad-hoc archive would publish a
+          # release in which --macos-bundle adhoc finds nothing to install.
+          if-no-files-found: error
+          path: |
+            rmm-remote-darwin-arm64
+            rmm-remote-darwin-arm64.app.tar.gz
+            rmm-remote-darwin-arm64.adhoc.app.tar.gz
+            rmm-remote-darwin-amd64
+            rmm-remote-darwin-amd64.app.tar.gz
+            rmm-remote-darwin-amd64.adhoc.app.tar.gz
+
+  # Syft, which writes the SBOM, is a program download-syft fetches when the
+  # job runs, so a compromised Syft release runs as whichever job calls it.
+  # That is this job, with no environment, no secrets and a read-only token,
+  # and not publish, where it would run beside the signing keys and the job's
+  # OIDC token. It could still rewrite this run's artifacts, so publish takes
+  # the binaries by the IDs they were uploaded under (an artifact deleted and
+  # uploaded again under its name has another ID and is not found), and takes
+  # from this job only one file named SBOM.spdx.json that parses as SPDX.
+  sbom:
+    name: SBOM
+    needs: [portable, macos-sidecar]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.portable.outputs.artifact-id }}
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.macos-sidecar.outputs.artifact-id }}
+          path: release
+      # What publish puts in the release, less the SBOM itself, SHA256SUMS
+      # and the signatures.
+      - name: Assemble the release files
+        run: cp deploy/public/install.sh deploy/public/install.ps1 deploy/public/uninstall.sh LICENSE THIRD_PARTY_NOTICES release/
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      - name: Generate SBOM
+        run: syft dir:release -o spdx-json=SBOM.spdx.json
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: SBOM.spdx.json
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Sign, attest and publish
+    needs: [portable, macos-sidecar, sbom]
+    runs-on: ubuntu-latest
+    # Gates the only job that reads the private signing key behind a protected
+    # GitHub Environment. Configure "release" with required reviewers and a branch
+    # rule restricting it to tags, so publishing a signed release needs approval.
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    # artifacts-image takes the signed release by this ID.
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      RMM_UPDATE_PUBLIC_KEY: ${{ secrets.RMM_UPDATE_PUBLIC_KEY }}
+      RMM_MANIFEST_PUBLIC_KEY: ${{ secrets.RMM_MANIFEST_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # Take the newest patch of that minor. Without this, setup-go reuses the
+          # Go baked into the runner image, which is how CI kept building on a
+          # release that already had published security fixes.
+          check-latest: true
+          # Restores nothing: the Actions cache is written by branch runs, which
+          # run code (tests, npm packages, actions) that the release, its build
+          # and its signing key need not trust.
+          cache: false
+      # By the IDs they were uploaded under: see the sbom job.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.portable.outputs.artifact-id }}
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.macos-sidecar.outputs.artifact-id }}
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sbom.outputs.artifact-id }}
+          path: ${{ runner.temp }}/sbom
+      - name: Assemble unsigned release
+        run: |
+          test -n "$RMM_UPDATE_PUBLIC_KEY"
+          cp deploy/public/install.sh deploy/public/install.ps1 deploy/public/uninstall.sh release/
+          cp LICENSE THIRD_PARTY_NOTICES release/
+          go build -buildvcs=false -o rmm-sign ./cmd/rmm-sign
+      # The sbom job ran a downloaded program: take one regular file, by its
+      # name, bounded in size (a real release SBOM is ~200 KB; this also goes
+      # into openrmm-artifacts), and only if it parses as an SPDX document.
+      - name: Take the SBOM
+        run: |
+          sbom="$RUNNER_TEMP/sbom"
+          test "$(find "$sbom" -mindepth 1 | wc -l)" -eq 1
+          test -f "$sbom/SBOM.spdx.json"
+          test ! -L "$sbom/SBOM.spdx.json"
+          size="$(wc -c < "$sbom/SBOM.spdx.json")"
+          test "$size" -gt 0 -a "$size" -le 10485760
+          python3 -c '
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              doc = json.load(f)
+          ok = (
+              isinstance(doc, dict)
+              and isinstance(doc.get("spdxVersion"), str)
+              and doc["spdxVersion"].startswith("SPDX-")
+              and doc.get("SPDXID") == "SPDXRef-DOCUMENT"
+              and doc.get("dataLicense") == "CC0-1.0"
+              and isinstance(doc.get("packages"), list)
+          )
+          sys.exit(0 if ok else "not an SPDX document")
+          ' "$sbom/SBOM.spdx.json"
+          cp "$sbom/SBOM.spdx.json" release/
+      - name: Checksums
+        run: (cd release && sha256sum rmm-agent-* rmm-remote-* install.sh install.ps1 uninstall.sh SBOM.spdx.json > SHA256SUMS)
+      # Two signatures on the manifest: Ed25519 (with every artifact), and ECDSA
+      # P-256, which a stock macOS (LibreSSL) and OpenSSL 1.1 can check where
+      # they cannot check Ed25519. install.sh takes whichever the host can.
+      - name: Sign release artifacts
+        env:
+          RMM_SIGNING_KEY: ${{ secrets.RMM_SIGNING_KEY }}
+          RMM_SIGNING_KEY_P256: ${{ secrets.RMM_SIGNING_KEY_P256 }}
+        run: |
+          test -n "$RMM_SIGNING_KEY"
+          test -n "$RMM_SIGNING_KEY_P256"
+          test -n "$RMM_MANIFEST_PUBLIC_KEY"
+          test "$(./rmm-sign -print-public-key)" = "$RMM_UPDATE_PUBLIC_KEY"
+          test "$(./rmm-sign -print-public-key-p256)" = "$RMM_MANIFEST_PUBLIC_KEY"
+          ./rmm-sign release/rmm-agent-* release/rmm-remote-* release/SHA256SUMS
+          ./rmm-sign -p256 release/SHA256SUMS
+      # Build-provenance attestation is unavailable for user-owned private repos
+      # on the Free plan ("Feature not available for user-owned private
+      # repositories"). Keep it non-blocking so the signed release still
+      # publishes; it starts producing provenance automatically once the repo is
+      # public. The Ed25519 .sig files remain the enforced update-integrity check.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        continue-on-error: true
+        with:
+          subject-path: 'release/*'
+      # The release page carries the CHANGELOG section. Without a body, GitHub's
+      # own release notice was all anyone saw, on the page and on Discord.
+      - name: Release notes from the CHANGELOG
+        run: python3 .github/scripts/release-announcement.py notes "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/release-notes.md"
+      # Handed to the artifacts-image job below, which has registry access and
+      # no signing key. The files are already signed; that job only packages them.
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release
+          path: release/*
+          if-no-files-found: error
+          retention-days: 7
+      # Uses the runner's preinstalled gh CLI rather than a third-party release
+      # action so publish runs zero third-party actions beside the signing keys
+      # and OIDC token. Handles re-runs by updating an existing release and
+      # clobbering its assets.
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(release/*)
+          test "${#files[@]}" -gt 0
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            args=(
+              "$GITHUB_REF_NAME" "${files[@]}"
+              --repo "$GITHUB_REPOSITORY"
+              --title "$GITHUB_REF_NAME"
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+              --verify-tag
+            )
+            case "$GITHUB_REF_NAME" in *-*) args+=(--prerelease) ;; esac
+            gh release create "${args[@]}"
+          fi
+      # The Discord announcement: what changed (the CHANGELOG section), how to
+      # upgrade, and the link. It replaces GitHub's repository webhook, whose
+      # release events (one "edited" per uploaded asset) exhausted Discord's
+      # rate limit before "published" arrived, so releases went unannounced.
+      # The webhook URL is a secret of the `release` environment only, and is
+      # given to this step alone. A Discord failure must not fail a release that
+      # is already published, nor keep the artifacts image from being built.
+      - name: Announce on Discord
+        continue-on-error: true
+        env:
+          DISCORD_ANNOUNCEMENTS_WEBHOOK: ${{ secrets.DISCORD_ANNOUNCEMENTS_WEBHOOK }}
+        run: python3 .github/scripts/release-announcement.py post "${GITHUB_REF_NAME#v}"
+
+  # The image a Kubernetes tenant serves /dl/ from (charts/openrmm, artifacts.*).
+  # Built here and not in "Container images": its content is the signed release,
+  # which exists only after the publish job, and a tenant pinned to vX.Y.Z must
+  # get exactly the files published as vX.Y.Z. A separate job so the registry
+  # token and the signing key never share one.
+  artifacts-image:
+    name: Artifacts image
+    needs: [publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write        # provenance attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Over the tracked installers, so the image carries the very bytes that
+      # SHA256SUMS and its signature describe.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.publish.outputs.artifact-id }}
+          path: deploy/public
+      - name: Every binary arrives with its signature
+        run: |
+          cd deploy/public
+          test -f SHA256SUMS.sig
+          test -f SHA256SUMS.p256.sig
+          for f in rmm-agent-* rmm-remote-*; do
+            case "$f" in *.sig) continue ;; esac
+            test -f "$f.sig" || { echo "missing $f.sig"; exit 1; }
+          done
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/openrmm-artifacts
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.title=OpenRMM update artifacts
+            org.opencontainers.image.licenses=AGPL-3.0-only
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: artifacts
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: true
+          sbom: true
+      # The provenance the server and console images get in images.yml: it ties
+      # this image to the tag's commit and this workflow, so anyone can check it
+      # with `gh attestation verify`, and the compose-pins job below does before
+      # it pins the image. Blocking, unlike images.yml's: the image is already
+      # pushed when this runs, so a failure only stops the pinning, and pinning
+      # an image without provenance is what that job must not do.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/openrmm-artifacts
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  # The release's own docker-compose.images.yml. The tag cannot carry it: the
+  # image digests exist only once the images are built from the tag, so the
+  # tag, and the "Source code" archives GitHub makes from it, still pin the
+  # previous release. This job takes the three images of this tag, checks that
+  # each one was built from the tag's commit by this repository's workflow,
+  # writes their pins into the tag's compose file and attaches it to the
+  # release. For a stable release it also pushes chore/pin-images-<version>:
+  # the same pins for main, ready for a pull request (Actions may not open one
+  # in this repository, and a person reviews the pins anyway).
+  #
+  # It runs after the release is published and holds no signing key, so a
+  # failure here leaves the release as it is: fix the cause, then re-run this
+  # job. The file is not in SHA256SUMS, and cannot be: the artifacts image is
+  # built from SHA256SUMS. The digests in it are content hashes, and the
+  # attestations are what tie them to this tag.
+  compose-pins:
+    name: Pinned compose file
+    needs: [artifacts-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write        # the release asset and the pins branch
+      actions: read          # the Container images run of this tag
+      attestations: read     # the images' build provenance
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The server and console images come from "Container images" (images.yml),
+      # which the same tag push started. It is usually done long before the
+      # release is approved; its vulnerability scan must have passed too.
+      - name: Wait for the Container images run of this tag
+        run: |
+          set -euo pipefail
+          for _ in $(seq 60); do
+            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow images.yml --event push \
+              --commit "$GITHUB_SHA" --json databaseId,status,conclusion,headBranch \
+              | jq -c --arg tag "$TAG" '[.[] | select(.headBranch == $tag)][0] // empty')
+            if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" = completed ]; then
+              conclusion=$(jq -r .conclusion <<<"$run")
+              if [ "$conclusion" = success ]; then exit 0; fi
+              echo "::error::Container images for $TAG ended '$conclusion' (run $(jq -r .databaseId <<<"$run")): fix it, then re-run this job"
+              exit 1
+            fi
+            sleep 60
+          done
+          echo "::error::no finished Container images run for $TAG after an hour"
+          exit 1
+      - name: Resolve the three images and check their provenance
+        id: images
+        run: |
+          set -euo pipefail
+          owner=${GITHUB_REPOSITORY_OWNER,,}
+          version=${TAG#v}
+          echo "### Images pinned for $TAG" >> "$GITHUB_STEP_SUMMARY"
+          for name in server frontend artifacts; do
+            case "$name" in artifacts) workflow=release.yml ;; *) workflow=images.yml ;; esac
+            image="ghcr.io/$owner/openrmm-$name"
+            digest=$(docker buildx imagetools inspect "$image:$version" --format '{{json .Manifest}}' | jq -r .digest)
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $image:$version"; exit 1; }
+            # Signed by this repository's workflow, run for this tag, from this commit.
+            built=$(gh attestation verify "oci://$image@$digest" --repo "$GITHUB_REPOSITORY" \
+              --cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/$workflow@refs/tags/$TAG" \
+              --deny-self-hosted-runners --format json \
+              --jq '[.[].verificationResult.signature.certificate.sourceRepositoryDigest] | unique | join(" ")')
+            [ "$built" = "$GITHUB_SHA" ] || { echo "::error::$image@$digest: built from '$built', not $GITHUB_SHA"; exit 1; }
+            echo "$name=$digest" >> "$GITHUB_OUTPUT"
+            echo "- \`$image:$version@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Attach the pinned compose file to the release
+        env:
+          SERVER: ${{ steps.images.outputs.server }}
+          FRONTEND: ${{ steps.images.outputs.frontend }}
+          ARTIFACTS: ${{ steps.images.outputs.artifacts }}
+        run: |
+          set -euo pipefail
+          file=deploy/docker-compose.images.yml
+          python3 .github/scripts/pin-images.py "${TAG#v}" --server "$SERVER" --frontend "$FRONTEND" \
+            --artifacts "$ARTIFACTS" "$file"
+          # The three image lines and nothing else.
+          [ "$(git diff --numstat -- "$file")" = "$(printf '3\t3\t%s' "$file")" ] || { git diff -- "$file"; exit 1; }
+          gh release upload "$TAG" "$file" --clobber --repo "$GITHUB_REPOSITORY"
+      # main's pins move only forward, and only to a stable release.
+      - name: Push the pins branch for main
+        if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+        env:
+          SERVER: ${{ steps.images.outputs.server }}
+          FRONTEND: ${{ steps.images.outputs.frontend }}
+          ARTIFACTS: ${{ steps.images.outputs.artifacts }}
+        run: |
+          set -euo pipefail
+          version=${TAG#v}
+          branch="chore/pin-images-$version"
+          git fetch --no-tags --depth=1 origin main
+          git worktree add --detach "$RUNNER_TEMP/main" FETCH_HEAD
+          cd "$RUNNER_TEMP/main"
+          current=$(grep -o 'openrmm-server:[^@]*' deploy/docker-compose.images.yml | cut -d: -f2)
+          if [ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -n1)" != "$version" ]; then
+            echo "::notice::main already pins $current, newer than $version: no pins branch"
+            exit 0
+          fi
+          python3 "$GITHUB_WORKSPACE/.github/scripts/pin-images.py" "$version" --server "$SERVER" \
+            --frontend "$FRONTEND" --artifacts "$ARTIFACTS" \
+            deploy/docker-compose.images.yml deploy/README-production.md
+          if git diff --quiet; then
+            echo "::notice::main already pins $version"
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "::notice::$branch already exists: left as it is"
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -q -a -m "chore(deploy): pin the $TAG release images"
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$branch"
+          {
+            echo
+            echo "Pins for main, ready for a pull request:"
+            echo "https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"
+          } >> "$GITHUB_STEP_SUMMARY"
