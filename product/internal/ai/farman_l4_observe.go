@@ -13,7 +13,7 @@ import (
 
 // An explicitly selected grant adds a restriction to the existing native
 // read-only query. Never fall back to a proposal or a non-L4 dispatch.
-func farmanObserveIdentity(ctx context.Context,tc ToolContext,agentID,grantID string,req protocol.DeviceQueryRequest) ToolResult {
+func farmanObserveIdentity(ctx context.Context,tc ToolContext,agentID,grantID string,req protocol.DeviceQueryRequest,timeoutSec ...int) ToolResult {
     if tc.Channel!=ChannelMCP || req.Query!=protocol.DeviceQuerySystem || len(req.Params)!=0 {
         return errResult("L4 grant requires an MCP system query without parameters")
     }
@@ -48,6 +48,9 @@ func farmanObserveIdentity(ctx context.Context,tc ToolContext,agentID,grantID st
     if err!=nil||agent.Status!=models.AgentOnline||agent.RevokedAt!=nil {
         return errResult("device unavailable")
     }
+    timeout:=90
+    if len(timeoutSec)>0{timeout=timeoutSec[0]}
+    if timeout>90&&!models.SupportsFarmanPagedQueries(agent.Version){return errResult("query timeout above 90 seconds requires Farman agent .6")}
     env,err:=tc.Store.GetL4Environment(ctx,agentID)
     if err!=nil||!env.Assigned||env.Stale||!env.L4Enabled||(env.Environment!="lab"&&env.Environment!="development") {
         return errResult("device environment restricted or stale")
@@ -63,7 +66,7 @@ func farmanObserveIdentity(ctx context.Context,tc ToolContext,agentID,grantID st
     label:="Device query: system (L4 identity observation)"
     j,err:=tc.Jobs.StartL4IdentityObservation(ctx,&models.Job{
         AgentID:agentID,Type:models.JobDeviceQuery,Description:label,Script:string(raw),
-        CreatedBy:principal,Autonomy:models.AutonomyQuery,
+        CreatedBy:principal,Autonomy:models.AutonomyQuery,TimeoutSec:timeout,
     },"autonomy: "+models.PermMCPAutonomyQuery,queryLimits,store.L4IdentityDispatchBinding{GrantID:grantID,Scope:scope})
     if err!=nil{return errResult("identity observation refused or unavailable")}
     return autonomousResult(ctx,tc,j,label)

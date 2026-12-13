@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,8 @@ import (
 	"github.com/p1ngu/rmm/internal/jobs"
 	"github.com/p1ngu/rmm/internal/models"
 	"github.com/p1ngu/rmm/internal/remote"
+	"github.com/p1ngu/rmm/internal/settings"
+	"github.com/p1ngu/rmm/internal/store"
 )
 
 func TestFarmanL4GrantStatusAPI(t *testing.T) {
@@ -122,6 +125,82 @@ func TestFarmanL4GrantStatusAPI(t *testing.T) {
     nativeAdmin,err:=st.CreateUserWithScopes(ctx,"l4-owner-"+uuid.NewString(),"hash",models.RoleAdmin,nil);must(err)
     adminToken:=auth.NewToken()
     must(st.CreateSession(ctx,nativeAdmin.ID,auth.Hash(adminToken),time.Now().Add(time.Hour)))
+    group,err:=st.CreateGroup(ctx,"ops-group",&site.ID);must(err)
+    must(st.SetAgentGroup(ctx,agent.ID,&group.ID))
+    other,err:=st.CreateAgent(ctx,"ops-other-"+uuid.NewString(),"linux","amd64","0.13.3","tok-"+uuid.NewString(),&site.ID,nil);must(err)
+    baseOps:="/api/config/farman-operational/"
+    deviceOps:=baseOps+"device/"+agent.ID
+    groupOps:=baseOps+"group/"+group.ID
+    operational:=func(token,method,target,body string,want int){
+        t.Helper()
+        req:=httptest.NewRequest(method,target,strings.NewReader(body))
+        req.RemoteAddr="198.51.100.5:1234";req.Header.Set("Content-Type","application/json")
+        if token!=""{req.Header.Set("Authorization","Bearer "+token)}
+        rec:=httptest.NewRecorder();handler.ServeHTTP(rec,req)
+        if rec.Code!=want{t.Fatalf("operational policy: %d want %d: %s",rec.Code,want,rec.Body.String())}
+    }
+    limitsBody:=`{"autonomous_timeout_cap_seconds":0,"result_wait_seconds":45,"output_page_bytes":0}`
+    for _,test:=range []struct{token string;status int}{{"",401},{viewer,403},{scoped,403},{owner,403},{cfg.AdminToken,403}}{
+        operational(test.token,http.MethodPut,deviceOps,limitsBody,test.status)
+    }
+    operational(adminToken,http.MethodPut,deviceOps,`{"result_wait_seconds":0}`,400)
+    operational(adminToken,http.MethodPut,groupOps,limitsBody,200)
+    if res:=call(adminToken,deviceOps,200);!strings.Contains(res.Body.String(),`"source":"group"`){t.Fatal(res.Body.String())}
+    if res:=call(adminToken,groupOps,200);!strings.Contains(res.Body.String(),`"inheriting_devices":1`){t.Fatal(res.Body.String())}
+    operational(adminToken,http.MethodPut,deviceOps,`{"autonomous_timeout_cap_seconds":300,"result_wait_seconds":15,"output_page_bytes":4096}`,200)
+    if res:=call(adminToken,groupOps,200);!strings.Contains(res.Body.String(),`"device_overrides":1`)||!strings.Contains(res.Body.String(),`"inheriting_devices":0`){t.Fatal(res.Body.String())}
+    if res:=call(adminToken,"/api/config",200);!strings.Contains(res.Body.String(),`"farman_operational_manage":true`){t.Fatal(res.Body.String())}
+    if res:=call(adminToken,deviceOps,200);!strings.Contains(res.Body.String(),`"source":"device"`)||!strings.Contains(res.Body.String(),`"autonomous_timeout_cap_seconds":300`){t.Fatal(res.Body.String())}
+    if res:=call(adminToken,baseOps+"device/"+other.ID,200);!strings.Contains(res.Body.String(),`"source":"default"`){t.Fatal(res.Body.String())}
+    // A cached Agent must never preserve membership from a previous group.
+    stale,err:=st.GetAgent(ctx,agent.ID);must(err)
+    nextGroup,err:=st.CreateGroup(ctx,"next-ops-group",&site.ID);must(err)
+    nextOps:=baseOps+"group/"+nextGroup.ID
+    nextLimits:=`{"autonomous_timeout_cap_seconds":180,"result_wait_seconds":20,"output_page_bytes":8192}`
+    operational(adminToken,http.MethodPut,nextOps,nextLimits,200)
+    must(st.SetAgentGroup(ctx,agent.ID,&nextGroup.ID))
+    resolved,err:=settings.FarmanOperationalForDevice(ctx,st,cfg,stale);must(err)
+    if resolved.Source!="device"||resolved.Limits.AutonomousTimeoutCapSeconds!=300||resolved.UpdatedAt==nil{t.Fatalf("override after move: %+v",resolved)}
+    operational(adminToken,http.MethodDelete,deviceOps,"",200)
+    resolved,err=settings.FarmanOperationalForDevice(ctx,st,cfg,stale);must(err)
+    if resolved.Source!="group"||resolved.SourceID!=nextGroup.ID||resolved.Limits.AutonomousTimeoutCapSeconds!=180||resolved.UpdatedAt==nil{t.Fatalf("stale membership after move: %+v",resolved)}
+    if res:=call(adminToken,deviceOps,200);!strings.Contains(res.Body.String(),nextGroup.ID)||!strings.Contains(res.Body.String(),`"override":null`)||!strings.Contains(res.Body.String(),`"updated_at":`){t.Fatal(res.Body.String())}
+    if res:=call(adminToken,groupOps,200);!strings.Contains(res.Body.String(),`"total_devices":0`){t.Fatal(res.Body.String())}
+    // Atomic writer alternates two coherent states: a device override in the
+    // old group or inheritance in the new group. No reader may observe the
+    // intermediate old-group fallback or mismatched values.
+    writerCtx,stopWriter:=context.WithCancel(ctx)
+    done:=make(chan error,1)
+    go func(){
+        key:=settings.FarmanOperationalTargetKey("device",agent.ID)
+        for i:=0;i<12;i++{
+            if err:=st.InConfigTransaction(writerCtx,func(tx *store.Store)error{
+                if i%2==0{
+                    if e:=tx.SetAgentGroup(writerCtx,agent.ID,&group.ID);e!=nil{return e}
+                    return tx.UpsertAppSetting(writerCtx,key,`{"autonomous_timeout_cap_seconds":300,"result_wait_seconds":15,"output_page_bytes":4096}`,false)
+                }
+                if e:=tx.SetAgentGroup(writerCtx,agent.ID,&nextGroup.ID);e!=nil{return e}
+                return tx.DeleteAppSetting(writerCtx,key)
+            });err!=nil{done<-err;return}
+        }
+        done<-nil
+    }()
+    var snapshotErr error
+    for i:=0;i<30;i++{
+        p,e:=settings.FarmanOperationalForDevice(ctx,st,cfg,stale)
+        if e!=nil{snapshotErr=e;break}
+        deviceOK:=p.Source=="device"&&p.SourceID==agent.ID&&p.Limits.AutonomousTimeoutCapSeconds==300
+        groupOK:=p.Source=="group"&&p.SourceID==nextGroup.ID&&p.Limits.AutonomousTimeoutCapSeconds==180
+        if !deviceOK&&!groupOK{snapshotErr=fmt.Errorf("inconsistent policy snapshot: %+v",p);break}
+    }
+    writerErr:=<-done
+    stopWriter()
+    must(writerErr);must(snapshotErr)
+    must(st.SetAgentGroup(ctx,agent.ID,&group.ID))
+    if res:=call(adminToken,deviceOps,200);!strings.Contains(res.Body.String(),`"source":"group"`){t.Fatal(res.Body.String())}
+    operational(adminToken,http.MethodDelete,nextOps,"",200)
+    operational(adminToken,http.MethodDelete,groupOps,"",200)
+    if res:=call(adminToken,deviceOps,200);!strings.Contains(res.Body.String(),`"source":"default"`){t.Fatal(res.Body.String())}
     recipient,err:=st.CreateUserWithScopes(ctx,"l4-recipient-"+uuid.NewString(),"hash",models.RoleTech,nil);must(err)
     issue:=func(token,body string,want int)*httptest.ResponseRecorder{
         t.Helper()

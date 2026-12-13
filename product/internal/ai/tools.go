@@ -12,6 +12,7 @@ import (
 	"github.com/p1ngu/rmm/internal/protocol"
 	"github.com/p1ngu/rmm/internal/patches"
 	"github.com/p1ngu/rmm/internal/store"
+ "github.com/p1ngu/rmm/internal/settings"
 )
 
 // ToolIdentity is reloaded at each tool boundary, after any wait for the model.
@@ -95,8 +96,8 @@ func Tools() []Tool {
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "get_job_status",
-			Description: "Get the current status and result (exit code, stdout, stderr) of a previously created job.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"job_id":{"type":"string"}},"required":["job_id"],"additionalProperties":false}`),
+			Description: "Get the status and sanitized stored result of a previous job. Use output_pages next offsets to retrieve additional data without rerunning the job. Offsets are UTF-8 byte offsets in the sanitized result; page_bytes=0 requests all available sanitized output only if the device or group permits unlimited pages; finite policy caps apply per stream per response, and remaining bytes are available by offset. Pass output_snapshot_id from output_pages on later calls to detect changed stored results; restart offsets on mismatch, never rerun the job merely to recover output. output_coverage distinguishes sanitized stored text from raw process logs.",
+			Parameters: json.RawMessage(`{"type":"object","properties":{"job_id":{"type":"string"},"stdout_offset":{"type":"integer","minimum":0},"stderr_offset":{"type":"integer","minimum":0},"page_bytes":{"type":"integer","minimum":0,"maximum":2097152},"output_snapshot_id":{"type":"string","description":"Optional consistency token from a previous output_pages response"}},"required":["job_id"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "fleet_summary",
@@ -424,6 +425,20 @@ func Execute(ctx context.Context, tc ToolContext, name string, args json.RawMess
 	}
 	if permission := toolPermission(name); permission != "" && !tc.hasPermission(permission) {
 		return errResult("missing permission: " + permission)
+	}
+	// Resolve operational preferences at each authorized call, without mutating shared config.
+	if tc.Store!=nil {
+		switch name {
+		case "query_device","list_workspace_files","run_preapproved_action":
+			var target struct{AgentID string `json:"agent_id"`}
+			if err:=json.Unmarshal(args,&target);err!=nil{return errResult("invalid device arguments")}
+			if !tc.allows(ctx,target.AgentID){return errResult("device is outside your access scope")}
+			a,err:=tc.Store.GetAgent(ctx,target.AgentID)
+			if err!=nil{return errResult("device not found")}
+			p,err:=settings.FarmanOperationalForDevice(ctx,tc.Store,tc.Config,a)
+			if err!=nil{return errResult("operational settings unavailable")}
+			tc.Config=p.Limits.Apply(tc.Config)
+		}
 	}
 	if res, ok := executeAutonomyTool(ctx, tc, name, args); ok {
 		return res
@@ -809,6 +824,10 @@ func cappedRows[T any](rows []T) map[string]any {
 func getJobStatus(ctx context.Context, tc ToolContext, args json.RawMessage) (any, error) {
 	var in struct {
 		JobID string `json:"job_id"`
+		StdoutOffset int `json:"stdout_offset"`
+		StderrOffset int `json:"stderr_offset"`
+		PageBytes *int `json:"page_bytes"`
+		OutputSnapshotID string `json:"output_snapshot_id"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, err
@@ -821,7 +840,16 @@ func getJobStatus(ctx context.Context, tc ToolContext, args json.RawMessage) (an
 		return nil, fmt.Errorf("job is outside your access scope")
 	}
 	if job.Type==protocol.JobTypeWorkspaceAction&&(tc.Permissions==nil||!tc.Permissions[models.PermDevicesView]||!tc.Permissions[models.PermDevicesFiles]){return nil,fmt.Errorf("missing workspace file permission")}
-	return jobForModel(job), nil
+	a,err:=tc.Store.GetAgent(ctx,job.AgentID)
+	if err!=nil{return nil,err}
+	p,err:=settings.FarmanOperationalForDevice(ctx,tc.Store,tc.Config,a)
+	if err!=nil{return nil,err}
+	pageBytes,err:=resolveOutputPageSize(p.Limits.OutputPageBytes,in.PageBytes)
+	if err!=nil{return nil,err}
+	out,err:=jobForModelPageCheckedAt(job,time.Now(),in.StdoutOffset,in.StderrOffset,pageBytes,in.OutputSnapshotID)
+	if err!=nil{return nil,err}
+	out["output_page_policy"]=map[string]any{"maximum_bytes_per_stream":p.Limits.OutputPageBytes,"effective_page_bytes":pageBytes,"source":p.Source,"source_id":p.SourceID,"updated_at":p.UpdatedAt}
+	return out,nil
 }
 
 // jobForModel is a job as the model may see it: its output bounded and
@@ -833,8 +861,15 @@ func jobForModel(j *models.Job) map[string]any {
 }
 
 func jobForModelAt(j *models.Job, now time.Time) map[string]any {
-	stdout, cutOut := redactForModel(j.Stdout)
-	stderr, cutErr := redactForModel(j.Stderr)
+	out, _ := jobForModelPageAt(j, now, 0, 0, maxModelOutput)
+	return out
+}
+
+func jobForModelPageAt(j *models.Job, now time.Time, stdoutOffset, stderrOffset, pageBytes int) (map[string]any,error) {
+	return jobForModelPageCheckedAt(j,now,stdoutOffset,stderrOffset,pageBytes,"")
+}
+
+func jobForModelPageCheckedAt(j *models.Job, now time.Time, stdoutOffset, stderrOffset, pageBytes int, expectedSnapshot string) (map[string]any,error) {
 	out := map[string]any{
 		"id": j.ID, "agent_id": j.AgentID, "type": j.Type, "description": j.Description, "shell": j.Shell,
 		"script": j.Script, "timeout_sec": j.TimeoutSec, "status": j.Status, "requires_approval": j.RequiresApproval, "created_by": j.CreatedBy,
@@ -852,15 +887,9 @@ func jobForModelAt(j *models.Job, now time.Time) map[string]any {
 	if len(j.Params) > 0 {
 		out["params"] = j.Params
 	}
-	if stdout != "" || stderr != "" {
-		out["device_output"] = map[string]any{"stdout": stdout, "stderr": stderr}
-		out["note"] = untrustedNote
-	}
-	if cutOut || cutErr {
-		out["truncated"] = true
-	}
+	if err := addPagedJobOutputChecked(out,j,stdoutOffset,stderrOffset,pageBytes,expectedSnapshot); err != nil {return nil,err}
 	addResultObservation(out, j, now)
-	return out
+	return out,nil
 }
 
 func cancelJobTool(ctx context.Context, tc ToolContext, args json.RawMessage) (any, error) {

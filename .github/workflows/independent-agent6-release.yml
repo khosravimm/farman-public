@@ -1,0 +1,145 @@
+name: Independent Farman .6 unsigned release
+on:
+  workflow_dispatch:
+  push:
+    branches: [candidate/agent6-integrated-20261213]
+    paths:
+      - '.github/workflows/independent-agent6-release.yml'
+      - 'tools/assemble_release_agent6.py'
+      - 'tools/test_assemble_release_agent6.py'
+      - 'product/**'
+      - 'SOURCE.json'
+permissions:
+  contents: read
+jobs:
+  platform:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/candidate/agent6-integrated-20261213'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+          - os: windows-latest
+            platform: windows
+          - os: macos-15
+            platform: darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Preserve source bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Native regression and six-target build
+        shell: bash
+        working-directory: product
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD:product)" = "$(python -c 'import json;print(json.load(open("../SOURCE.json"))["product_tree"])')"
+          test "$(go env GOOS)" = "$PLATFORM"
+          native="$(go env GOARCH)"
+          version=0.13.3-farman.6
+          out=agent6-platform
+          mkdir "$out"
+          go test ./internal/farmanworkspace ./internal/protocol -count=1
+          go test ./internal/jobs -run '^TestFarmanWorkspaceAction(ApprovalLifecycle|DispatchGuards|ReviewedReleaseCompatibility)$' -count=1 -v
+          go test ./cmd/agent -run '^TestFarman(DeviceQueryPages|EventPagesAndQueryDeadline)$' -count=1 -v
+          go test ./cmd/agent -run '^TestFarman(ExecutionIdentity|IdentityInSystemQuery|WorkspaceQuery|ApprovedWorkspaceAgent)$' -count=1 -v
+          go test ./cmd/agent -run '^(TestJobStartPersistenceFailureDoesNotExecute|TestRepeatedDispatchBeforeAckDoesNotRerun|TestJobInterruptedByRestartIsReportedNotRerun)$' -count=1 -v
+          for arch in amd64 arm64; do
+            name="rmm-agent-$PLATFORM-$arch"
+            if [ "$PLATFORM" = windows ]; then name="$name.exe"; fi
+            GOOS="$PLATFORM" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-X main.agentVersion=$version" -o "$out/$name" ./cmd/agent
+            if [ "$arch" = "$native" ]; then
+              "$out/$name" -print-version | tr -d '\r' | grep -Fx "$version"
+              "$out/$name" -check-upgrade-from 0.13.2
+              "$out/$name" -check-upgrade-from 0.13.3-farman.4
+              "$out/$name" -check-upgrade-from 0.13.3-farman.5
+            fi
+          done
+          if [ "$PLATFORM" = darwin ]; then
+            export RMM_MACOS_CODESIGN_IDENTITY=-
+            chmod u+x scripts/build-macos-bundle.sh
+            make remote-dist-darwin
+            chmod u-x scripts/build-macos-bundle.sh
+            for arch in amd64 arm64; do
+              name="rmm-remote-darwin-$arch"
+              cp "deploy/public/$name" "deploy/public/$name.app.tar.gz" "deploy/public/$name.adhoc.app.tar.gz" "$out/"
+              codesign --verify --strict "$out/$name"
+              for suffix in '' .adhoc; do
+                temp="$(mktemp -d)"
+                tar -xzf "$out/$name$suffix.app.tar.gz" -C "$temp"
+                codesign --verify --deep --strict "$temp/RMMRemote.app"
+                rm -rf "$temp"
+              done
+            done
+          else
+            for arch in amd64 arm64; do
+              name="rmm-remote-$PLATFORM-$arch"
+              if [ "$PLATFORM" = windows ]; then name="$name.exe"; fi
+              GOOS="$PLATFORM" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -o "$out/$name" ./cmd/rmm-remote
+            done
+          fi
+          sidecar="rmm-remote-$PLATFORM-$native"
+          if [ "$PLATFORM" = windows ]; then sidecar="$sidecar.exe"; fi
+          "$out/$sidecar" -print-version | tr -d '\r' | tee "$out/NATIVE-SIDECAR-VERSION"
+          grep -Fx 0.19.0 "$out/NATIVE-SIDECAR-VERSION"
+          printf '%s\n' "$GITHUB_SHA" > "$out/SOURCE-COMMIT"
+          git rev-parse HEAD:product > "$out/PRODUCT-TREE"
+          printf '%s\n' "$version" > "$out/VERSION"
+          printf '%s\n' "$PLATFORM/$native" > "$out/NATIVE-EXECUTION"
+          python -c 'import hashlib,pathlib; p=pathlib.Path("agent6-platform"); (p/"SHA256SUMS").write_bytes("".join(hashlib.sha256(f.read_bytes()).hexdigest()+"  "+f.name+"\n" for f in sorted(p.iterdir())).encode("ascii"))'
+          git diff --exit-code
+      - name: Linux privileged identity on disposable hosted runner
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: product
+        run: |
+          set -euo pipefail
+          go test -c -o "$RUNNER_TEMP/farman-identity.test" ./cmd/agent
+          sudo -n "$RUNNER_TEMP/farman-identity.test" -test.run '^TestFarman(ExecutionIdentity|IdentityInSystemQuery)$' -test.v | tee "$RUNNER_TEMP/root-identity.log"
+          grep -F 'effective_uid:0 is_root:true' "$RUNNER_TEMP/root-identity.log"
+          grep -F 'PASS' "$RUNNER_TEMP/root-identity.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: agent6-${{ matrix.platform }}
+          path: product/agent6-platform/
+          if-no-files-found: error
+          retention-days: 14
+  draft:
+    needs: platform
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: agent6-*
+          path: downloaded
+          merge-multiple: false
+      - run: python3 tools/test_assemble_release_agent6.py
+      - run: python3 tools/assemble_release_agent6.py assemble downloaded release
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+      - name: Dependency SBOM and manifest verification
+        run: |
+          set -euo pipefail
+          syft dir:release -o spdx-json=release/SBOM.spdx.json
+          python3 tools/assemble_release_agent6.py finish release
+          sha256sum release/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-agent6-unsigned-release-${{ github.sha }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 30

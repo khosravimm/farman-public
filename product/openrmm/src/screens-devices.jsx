@@ -124,6 +124,7 @@ function DevicesScreen({ navigate }) {
   });
   const shows = (key) => !hiddenCols.includes(key);
   const [selected, setSelected] = useState(null);
+  const openDevice = next => { if(next!==selected&&(!selected||window.farmanOperationalLeaveAllowed?.()!==false))setSelected(next); };
   const [bulkOpen, setBulkOpen] = useState(false);
   const presence = useRemotePresence();
   // Department names for the list's Department column and the pending-operations
@@ -268,11 +269,11 @@ function DevicesScreen({ navigate }) {
             {!devicesQ.loading && entries.map((entry) => {
               if (entry.kind !== 'agent') return <window.FleetTree.GroupRow key={entry.key} node={entry} colSpan={visibleCount} onToggle={tree.toggle} />;
               const d = entry.row;
-              return <tr key={entry.key} data-agent-id={d.id} onClick={() => setSelected(d.id)} className="cursor-pointer hover:bg-elevated/50 transition group">
+              return <tr key={entry.key} data-agent-id={d.id} onClick={() => openDevice(d.id)} className="cursor-pointer hover:bg-elevated/50 transition group">
                 <td className={tree.mode === 'tree' ? (entry.depth === 3 ? 'ps-16 pe-4 py-3' : 'ps-12 pe-4 py-3') : 'px-4 py-3'}>
                   <div className="flex items-center gap-2.5">
                     <span className={cx('h-2 w-2 rounded-full shrink-0', d.status === 'online' ? 'bg-ok' : 'bg-bad')} />
-                    <DeviceNameButton device={d} onOpen={setSelected} />
+                    <DeviceNameButton device={d} onOpen={openDevice} />
                   </div>
                 </td>
                 {shows('description') && <td className="px-3 py-3 text-[12.5px] truncate max-w-[220px]">{d.description ? <span className="text-ink">{d.description}</span> : <span className="text-faint">—</span>}</td>}
@@ -745,6 +746,8 @@ function DeviceDetail({ id, onClose, navigate, sites, clients }) {
   const toast = useToast();
   const [tab, setTab] = useState('inventory');
   useEffect(() => { setTab('inventory'); }, [id]);
+  const changeDeviceTab = next => { if(next!==tab&&(tab!=='operational'||window.farmanOperationalLeaveAllowed?.()!==false))setTab(next); };
+  const closeDevice = () => { if(tab!=='operational'||window.farmanOperationalLeaveAllowed?.()!==false)onClose(); };
   const devQ = useQuery([id, 'dev'], () => id ? api.getDevice(id) : Promise.resolve(null), { invalidateOn: ['devices'] });
   const d = devQ.data;
   const cfgQ = useQuery(['config'], () => api.getConfig(), {});
@@ -821,7 +824,7 @@ function DeviceDetail({ id, onClose, navigate, sites, clients }) {
 
   return (
     <>
-    <Drawer open={!!id} onClose={onClose} width="max-w-[860px]">
+    <Drawer open={!!id} onClose={closeDevice} width="max-w-[860px]">
       {d && (
         <>
           <div className="px-5 pt-4 pb-4 border-b border-line">
@@ -850,7 +853,7 @@ function DeviceDetail({ id, onClose, navigate, sites, clients }) {
                 {d.description && <div className="text-[12px] text-faint mt-1">{d.description}</div>}
                 <DeviceRole device={d} canEdit={can('devices.manage')} />
               </div>
-              <button onClick={onClose} className="text-faint hover:text-ink p-1.5 -mr-1.5"><Icon name="close" size={18} /></button>
+              <button onClick={closeDevice} className="text-faint hover:text-ink p-1.5 -mr-1.5"><Icon name="close" size={18} /></button>
             </div>
             <DeviceKeyReview device={d} canReview={can('devices.delete')} onChanged={() => devQ.refetch()} />
 
@@ -874,14 +877,14 @@ function DeviceDetail({ id, onClose, navigate, sites, clients }) {
                   <MenuItem icon="external" onClick={() => linkRemote('mesh_id', t('remote.meshNodeId'))}>{t('device.linkMesh')}</MenuItem>
                 </>}
               </Dropdown>}
-              {can('jobs.create') && <Button variant="secondary" icon="terminal" onClick={() => setTab('run')}>{t('device.runScript')}</Button>}
+              {can('jobs.create') && <Button variant="secondary" icon="terminal" onClick={() => changeDeviceTab('run')}>{t('device.runScript')}</Button>}
               <div className="flex-1" />
               {can('clients.manage') && <><div className="min-w-0 max-w-[300px] text-right hidden sm:block"><div className="text-[10.5px] uppercase tracking-wide text-faint">{t('nav.clients')}</div><div className="text-[12px] text-muted truncate">{orgLabel}</div></div><Button variant="secondary" icon="building" onClick={() => setOrgOpen(true)}>{t('nav.clients')}</Button></>}
               {can('devices.delete') && <Button variant="danger" icon="trash" onClick={() => setConfirmDel(true)}>{t('action.delete')}</Button>}
             </div>
           </div>
 
-          <Tabs className="px-5" value={tab} onChange={setTab} tabs={[{ value: 'inventory', label: t('device.tab.inventory') }, ...(can('jobs.view') ? [{ value: 'jobs', label: t('nav.jobs') }] : []), ...(can('checks.view') ? [{ value: 'checks', label: t('device.tab.checks') }] : []), ...(can('tasks.view') ? [{ value: 'tasks', label: t('device.tab.tasks') }] : []), ...(can('patches.view') ? [{ value: 'patches', label: t('nav.patches') }] : []), ...(can('jobs.create') ? [{ value: 'run', label: t('device.runScript') }] : []), ...(can('devices.manage') ? [{ value: 'notes', label: t('device.tab.notes') }] : []), ...(can('settings.manage') && can('users.manage') && can('devices.view') ? [{ value: 'l4', label: 'L4' }] : [])]} />
+          <Tabs className="px-5" value={tab} onChange={changeDeviceTab} tabs={[{ value: 'inventory', label: t('device.tab.inventory') }, ...(can('jobs.view') ? [{ value: 'jobs', label: t('nav.jobs') }] : []), ...(can('checks.view') ? [{ value: 'checks', label: t('device.tab.checks') }] : []), ...(can('tasks.view') ? [{ value: 'tasks', label: t('device.tab.tasks') }] : []), ...(can('patches.view') ? [{ value: 'patches', label: t('nav.patches') }] : []), ...(can('jobs.create') ? [{ value: 'run', label: t('device.runScript') }] : []), ...(can('devices.manage') ? [{ value: 'notes', label: t('device.tab.notes') }] : []), ...(can('settings.manage') && can('devices.view') && cfgQ.data?.farman_operational_manage ? [{value:'operational',label:t('cfg.farmanLimits')}] : []), ...(can('settings.manage') && can('users.manage') && can('devices.view') ? [{ value: 'l4', label: 'L4' }] : [])]} />
 
           <div className="flex-1 overflow-y-auto scroll-area p-5">
             {tab === 'inventory' && <InventoryView id={id} />}
@@ -891,6 +894,7 @@ function DeviceDetail({ id, onClose, navigate, sites, clients }) {
             {tab === 'patches' && can('patches.view') && <DevicePatches id={id} hostname={d.hostname} />}
             {tab === 'run' && can('jobs.create') && <RunScriptForm device={d} onCreated={() => setTab('jobs')} />}
             {tab === 'notes' && can('devices.manage') && <DeviceNotes device={d} />}
+            {tab === 'operational' && can('settings.manage') && can('devices.view') && cfgQ.data?.farman_operational_manage && <window.FarmanOperationalPanel key={id} fixedKind="device" fixedId={id} targetName={d.hostname} />}
             {tab === 'l4' && can('settings.manage') && can('users.manage') && can('devices.view') && <DeviceL4GrantStatus key={id} id={id} />}
           </div>
         </>

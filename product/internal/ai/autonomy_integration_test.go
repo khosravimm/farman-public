@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/p1ngu/rmm/internal/jobs"
+ "github.com/p1ngu/rmm/internal/config"
 	"github.com/p1ngu/rmm/internal/models"
 	"github.com/p1ngu/rmm/internal/protocol"
 	"github.com/p1ngu/rmm/internal/settings"
@@ -533,4 +534,23 @@ func TestPreapprovedActionTimeoutAbove10MinutesRequiresApproval(t *testing.T) {
 			t.Fatalf("timeout %d: job = %+v", target.sec, j)
 		}
 	}
+}
+
+func TestFarmanPreapprovedUnlimitedPolicy(t *testing.T) {
+ f:=newAutonomyFixture(t); sc:=f.releasedScript(t,"Get-Date",nil); zero:=0
+ cfg:=&config.Config{FarmanAutonomousTimeoutSec:&zero}
+ f.js.WithSettings(cfg)
+ tc:=f.tc(ChannelMCP,models.PermMCPAutonomyRun);tc.Config=cfg
+ out:=callTool(t,tc,"run_preapproved_action",map[string]any{"agent_id":f.device,"script_id":sc.ID,"timeout_sec":7200})
+ if out["ran_automatically"]!=true{t.Fatal(out)}
+ if j:=f.job(t,out);j.TimeoutSec!=7200||j.RequiresApproval{t.Fatal(j)}
+}
+
+func TestFarmanQuerySelectableTimeout(t *testing.T){
+ f:=newAutonomyFixture(t);tc:=f.tc(ChannelMCP,models.PermMCPAutonomyQuery)
+ out:=callTool(t,tc,"query_device",map[string]any{"agent_id":f.device,"query":"system","timeout_sec":45})
+ if out["ran_automatically"]!=true{t.Fatal(out)}
+ if j:=f.job(t,out);j.TimeoutSec!=45{t.Fatal(j)}
+ out=callTool(t,tc,"query_device",map[string]any{"agent_id":f.device,"query":"system","timeout_sec":120})
+ if out["error"]==nil{t.Fatal("legacy agent accepted long query",out)}
 }

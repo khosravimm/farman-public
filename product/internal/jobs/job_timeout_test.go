@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/p1ngu/rmm/internal/models"
+ "github.com/p1ngu/rmm/internal/config"
 	"github.com/p1ngu/rmm/internal/protocol"
 	"github.com/p1ngu/rmm/internal/store"
 )
@@ -202,4 +203,14 @@ func TestStartAutonomousCapsTimeoutAt10Minutes(t *testing.T) {
 			t.Errorf("StartAutonomous(timeout=%d) dispatched %d frames on refusal", over, len(sender.sent["a1"]))
 		}
 	}
+}
+
+func TestFarmanAutonomousUnlimitedPolicy(t *testing.T) {
+ ctx:=context.Background(); id:="sc-1"; zero:=0
+ st:=&autonomousFakeStore{fakeStore:newFakeStore()}
+ sender:=&recordingSender{}
+ svc:=New(st,sender).WithSettings(&config.Config{FarmanAutonomousTimeoutSec:&zero})
+ j,e:=svc.StartAutonomous(ctx,&models.Job{AgentID:"a1",Type:models.JobRunScript,Shell:models.ShellBash,Script:"echo ok",TimeoutSec:7200,Autonomy:models.AutonomyPreapproved,ScriptID:&id},"fixture","0123456789ab",store.AutonomyLimits{})
+ if e!=nil||j.TimeoutSec!=7200{t.Fatal(j,e)}
+ if got:=decodeDispatchedJob(t,sender.sent["a1"]);got.TimeoutSec!=7200{t.Fatal(got)}
 }

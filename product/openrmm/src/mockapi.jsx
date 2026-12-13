@@ -618,6 +618,9 @@ const api = {
   /* ---- config ---- */
   getConfig() { return GET('/api/config'); },
   updateConfig(body) { return PUT('/api/config', body); },
+  getFarmanOperational(kind,id) { return GET('/api/config/farman-operational/'+encodeURIComponent(kind)+'/'+encodeURIComponent(id)); },
+  updateFarmanOperational(kind,id,body) { return PUT('/api/config/farman-operational/'+encodeURIComponent(kind)+'/'+encodeURIComponent(id), body); },
+  inheritFarmanOperational(kind,id) { return request('DELETE','/api/config/farman-operational/'+encodeURIComponent(kind)+'/'+encodeURIComponent(id)); },
 };
 
 window.api = api;
