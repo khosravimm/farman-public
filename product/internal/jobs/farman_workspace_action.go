@@ -10,14 +10,18 @@ import (
  "github.com/p1ngu/rmm/internal/protocol"
 )
 
-// This exact candidate version is the first to implement the new job type.
-// It is deliberately not inferred from the upstream capability version.
+// Only explicitly reviewed releases implement this job type.
+// Do not infer this capability from a numeric version or accept lab suffixes.
 const farmanWorkspaceActionVersion = "0.13.3-farman.4"
+
+func supportsFarmanWorkspaceAction(version string) bool {
+ return version == farmanWorkspaceActionVersion || version == "0.13.3-farman.5"
+}
 
 func (s *Service) ProposeWorkspaceAction(ctx context.Context, agentID string, action workspace.Action, createdBy string) (*models.Job,error) {
  if err:=workspace.ValidateAction(action);err!=nil{return nil,err}
  a,err:=s.usableAgent(ctx,agentID);if err!=nil{return nil,err}
- if a.Version!=farmanWorkspaceActionVersion {return nil,fmt.Errorf("approved workspace actions require the exact supported Farman agent build")}
+ if !supportsFarmanWorkspaceAction(a.Version) {return nil,fmt.Errorf("approved workspace actions require the exact supported Farman agent build")}
  raw,err:=json.Marshal(action);if err!=nil{return nil,err}
  j,err:=s.store.CreateJob(ctx,&models.Job{
   AgentID:agentID,Type:protocol.JobTypeWorkspaceAction,
@@ -34,7 +38,7 @@ func (s *Service) workspaceActionDispatchAllowed(ctx context.Context,j *models.J
  if j.Type!=protocol.JobTypeWorkspaceAction{return true}
  if !j.RequiresApproval||j.ApprovedBy==nil||strings.TrimSpace(*j.ApprovedBy)==""||j.Autonomy!=models.AutonomyNone||j.BatchID!=nil||j.Shell!="" {return false}
  if j.Status!=models.JobPending&&j.Status!=models.JobSent{return false}
- a,err:=s.usableAgent(ctx,j.AgentID);if err!=nil||a.Version!=farmanWorkspaceActionVersion{return false}
+ a,err:=s.usableAgent(ctx,j.AgentID);if err!=nil||!supportsFarmanWorkspaceAction(a.Version){return false}
  var action workspace.Action
  return json.Unmarshal([]byte(j.Script),&action)==nil&&workspace.ValidateAction(action)==nil
 }
