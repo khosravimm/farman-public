@@ -92,6 +92,13 @@ function LastBoot({ device }) {
   return <span className="text-muted tabular" title={fmtTime(device.last_boot_at)}>{timeAgo(device.last_boot_at)}</span>;
 }
 
+// Keep the table row clickable for pointer users, but expose a native button
+// for keyboard navigation, assistive technology and UI Automation Invoke.
+function DeviceNameButton({ device, onOpen }) {
+  return <button type="button" className="min-w-0 text-start text-[13px] font-medium text-ink truncate group-hover:text-brandhi transition-colors rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current"
+    onClick={(event) => { event.stopPropagation(); onOpen(device.id); }}>{device.hostname}</button>;
+}
+
 function DevicesScreen({ navigate }) {
   const devicesQ = useQuery(['devices'], () => api.listDevices(), { invalidateOn: ['devices'], poll: 10000 });
   const { can } = useAuth();
@@ -265,7 +272,7 @@ function DevicesScreen({ navigate }) {
                 <td className={tree.mode === 'tree' ? (entry.depth === 3 ? 'ps-16 pe-4 py-3' : 'ps-12 pe-4 py-3') : 'px-4 py-3'}>
                   <div className="flex items-center gap-2.5">
                     <span className={cx('h-2 w-2 rounded-full shrink-0', d.status === 'online' ? 'bg-ok' : 'bg-bad')} />
-                    <div className="text-[13px] font-medium text-ink truncate group-hover:text-brandhi transition-colors">{d.hostname}</div>
+                    <DeviceNameButton device={d} onOpen={setSelected} />
                   </div>
                 </td>
                 {shows('description') && <td className="px-3 py-3 text-[12.5px] truncate max-w-[220px]">{d.description ? <span className="text-ink">{d.description}</span> : <span className="text-faint">—</span>}</td>}
