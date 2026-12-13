@@ -1,11 +1,17 @@
 name: Independent Farman .5 unsigned release
 on:
   workflow_dispatch:
+  push:
+    branches: [candidate/agent5-independent-packaging]
+    paths:
+      - '.github/workflows/independent-agent5-release.yml'
+      - 'tools/assemble_release_agent5.py'
+      - 'tools/test_assemble_release_agent5.py'
 permissions:
   contents: read
 jobs:
   platform:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/candidate/agent5-independent-packaging'
     strategy:
       fail-fast: false
       matrix:
