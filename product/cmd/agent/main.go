@@ -669,7 +669,19 @@ func (a *agent) beginJob(jobID string) bool {
 		return false
 	}
 	a.started[jobID] = time.Now().UTC()
-	a.saveStarted()
+	if err := a.saveStarted(); err != nil {
+		// Never execute a job whose start cannot be recorded durably.
+		delete(a.started, jobID)
+		res := protocol.JobResultMsg{JobID: jobID, ExitCode: -1, NotStarted: true,
+			Stderr: "[job not started: could not persist execution start record]"}
+		if a.outbox == nil {
+			a.outbox = map[string]protocol.JobResultMsg{}
+		}
+		a.outbox[jobID] = res
+		a.saveOutbox()
+		a.queue(protocol.MsgJobResult, res)
+		return false
+	}
 	return true
 }
 
@@ -740,7 +752,7 @@ func (a *agent) loadStarted() {
 }
 
 // saveStarted persists the start records; callers hold a.obmu.
-func (a *agent) saveStarted() {
+func (a *agent) saveStarted() error {
 	b, err := json.Marshal(a.started)
 	if err == nil {
 		err = writeDurableFile(a.startedPath, b)
@@ -748,6 +760,7 @@ func (a *agent) saveStarted() {
 	if err != nil {
 		log.Printf("warning: could not persist job start records: %v", err)
 	}
+	return err
 }
 
 // flushOutbox re-sends every unacked result. Called on each (re)connect and on
@@ -1020,7 +1033,7 @@ func writeDurableFile(path string, b []byte) error {
 		_ = os.Remove(tmp)
 		return chmodErr
 	}
-	if _, err := f.Write(b); err == nil {
+	if _, err = f.Write(b); err == nil {
 		err = f.Sync()
 	}
 	if closeErr := f.Close(); err == nil {

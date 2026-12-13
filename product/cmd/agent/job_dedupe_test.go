@@ -178,3 +178,35 @@ func TestExpiredAutonomousJobNeverReachesRunner(t *testing.T) {
 		t.Fatalf("human control: %+v runs=%d", res, runs.Load())
 	}
 }
+
+func TestJobStartPersistenceFailureDoesNotExecute(t *testing.T) {
+	runs := stubJobScript(t, nil)
+	state := filepath.Join(t.TempDir(), "state.json")
+	a := newDedupeAgent(t, state)
+	// An existing directory at the temporary file path forces persistence to
+	// fail on all supported OSes without depending on process privileges.
+	if err := os.Mkdir(a.startedPath+".new", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	job := protocol.JobMsg{JobID: "start-persistence-failure", Shell: "sh", Script: "inert"}
+	a.runJob(job)
+	res := queuedResult(t, a)
+	if runs.Load() != 0 || res.JobID != job.JobID || res.Success || !res.NotStarted || !strings.Contains(res.Stderr, "persist execution start record") {
+		t.Fatalf("unsafe admission: runs=%d result=%+v", runs.Load(), res)
+	}
+	if _, exists := a.started[job.JobID]; exists {
+		t.Fatal("job never started but a start record remains in memory")
+	}
+	restarted := newDedupeAgent(t, state)
+	restarted.runJob(job)
+	if runs.Load() != 0 {
+		t.Fatal("unacknowledged refusal was replayed")
+	}
+	if err := os.Remove(a.startedPath+".new"); err != nil {
+		t.Fatal(err)
+	}
+	restarted.runJob(protocol.JobMsg{JobID: "fresh-after-recovery", Shell: "sh", Script: "inert"})
+	if res := queuedResult(t, restarted); !res.Success || runs.Load() != 1 {
+		t.Fatalf("fresh job after recovery: %+v, runs=%d", res, runs.Load())
+	}
+}

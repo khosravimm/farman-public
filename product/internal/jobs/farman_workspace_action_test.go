@@ -38,3 +38,12 @@ func TestFarmanWorkspaceActionDispatchGuards(t *testing.T){
  if sender.calls!=0{t.Fatal("stale incompatible agent")}
  if _,err:=s.ProposeWorkspaceAction(ctx,"a1",workspace.Action{Operation:"read_text",Path:"../outside"},"mcp:fixture");err==nil{t.Fatal("invalid path")}
 }
+
+func TestFarmanWorkspaceActionReviewedReleaseCompatibility(t *testing.T) {
+ for _, tc := range []struct {version string; want bool}{
+  {"0.13.3-farman.3",false}, {"0.13.3-farman.4",true}, {"0.13.3-farman.5",true},
+  {"0.13.3-farman.5.lab.123456789abc",false}, {"0.13.3-farman.6",false}, {"",false},
+ } {
+  if got:=supportsFarmanWorkspaceAction(tc.version); got!=tc.want {t.Errorf("version %q: got %v, want %v",tc.version,got,tc.want)}
+ }
+}

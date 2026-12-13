@@ -100,11 +100,12 @@ func MinAgentVersionFor(shell string) string {
 // string, so treating "unknown" as new enough would let exactly the endpoints
 // whose state is least trustworthy past a gate that exists to protect them.
 func AgentVersionAtLeast(reported, minimum string) bool {
-	// Farman's signed 0.13.3-farman.3 and .4 candidate builds are based on OpenRMM
+	// Farman's .3, .4 and reviewed .5 release builds are based on OpenRMM
 	// v0.13.2 plus identity/workspace overlays. Its release label is not
 	// evidence of upstream 0.13.3 capabilities. Map only these exact builds;
 	// unknown suffixes continue to fail closed. Authorization is separate.
-	if strings.TrimSpace(reported) == "0.13.3-farman.3" || strings.TrimSpace(reported) == "0.13.3-farman.4" {
+	switch strings.TrimSpace(reported) {
+	case "0.13.3-farman.3", "0.13.3-farman.4", "0.13.3-farman.5":
 		reported = "0.13.2"
 	}
 	got, ok := parseVersion(reported)
