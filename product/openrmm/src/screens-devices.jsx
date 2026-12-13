@@ -881,7 +881,7 @@ function DeviceDetail({ id, onClose, navigate, sites, clients }) {
             </div>
           </div>
 
-          <Tabs className="px-5" value={tab} onChange={setTab} tabs={[{ value: 'inventory', label: t('device.tab.inventory') }, ...(can('jobs.view') ? [{ value: 'jobs', label: t('nav.jobs') }] : []), ...(can('checks.view') ? [{ value: 'checks', label: t('device.tab.checks') }] : []), ...(can('tasks.view') ? [{ value: 'tasks', label: t('device.tab.tasks') }] : []), ...(can('patches.view') ? [{ value: 'patches', label: t('nav.patches') }] : []), ...(can('jobs.create') ? [{ value: 'run', label: t('device.runScript') }] : []), ...(can('devices.manage') ? [{ value: 'notes', label: t('device.tab.notes') }] : []), ...(can('settings.manage') && can('users.manage') && can('devices.view') ? [{ value: 'l4', label: 'L4' }] : [])]} />
+          <Tabs className="px-5" value={tab} onChange={setTab} tabs={[{ value: 'inventory', label: t('device.tab.inventory') }, ...(can('jobs.view') ? [{ value: 'jobs', label: t('nav.jobs') }] : []), ...(can('checks.view') ? [{ value: 'checks', label: t('device.tab.checks') }] : []), ...(can('tasks.view') ? [{ value: 'tasks', label: t('device.tab.tasks') }] : []), ...(can('patches.view') ? [{ value: 'patches', label: t('nav.patches') }] : []), ...(can('jobs.create') ? [{ value: 'run', label: t('device.runScript') }] : []), ...(can('devices.manage') ? [{ value: 'notes', label: t('device.tab.notes') }] : []), ...(can('settings.manage') && can('devices.view') && cfgQ.data?.farman_operational_scoped ? [{value:'operational',label:t('cfg.farmanLimits')}] : []), ...(can('settings.manage') && can('users.manage') && can('devices.view') ? [{ value: 'l4', label: 'L4' }] : [])]} />
 
           <div className="flex-1 overflow-y-auto scroll-area p-5">
             {tab === 'inventory' && <InventoryView id={id} />}
@@ -891,6 +891,7 @@ function DeviceDetail({ id, onClose, navigate, sites, clients }) {
             {tab === 'patches' && can('patches.view') && <DevicePatches id={id} hostname={d.hostname} />}
             {tab === 'run' && can('jobs.create') && <RunScriptForm device={d} onCreated={() => setTab('jobs')} />}
             {tab === 'notes' && can('devices.manage') && <DeviceNotes device={d} />}
+            {tab === 'operational' && can('settings.manage') && can('devices.view') && cfgQ.data?.farman_operational_scoped && <window.FarmanOperationalPanel key={id} fixedKind="device" fixedId={id} targetName={d.hostname} />}
             {tab === 'l4' && can('settings.manage') && can('users.manage') && can('devices.view') && <DeviceL4GrantStatus key={id} id={id} />}
           </div>
         </>

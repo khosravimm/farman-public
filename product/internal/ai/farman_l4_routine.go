@@ -29,7 +29,7 @@ func farmanRunReleasedRoutine(ctx context.Context,tc ToolContext,agentID,scriptI
 		return errResult("L4 routine scope denied")
 	}
 	if allowed,why:=tc.autonomyDecision(ctx,ClassPreapproved);!allowed{return errResult(why)}
-	if timeout>models.MaxAutonomousJobTimeoutSec{return errResult("L4 routine timeout exceeds native limit")}
+	if cap:=tc.Config.AutonomousTimeoutCapSeconds();cap>0&&timeout>cap{return errResult("L4 routine timeout exceeds configured autonomous limit")}
 	agent,err:=tc.Store.GetAgent(ctx,agentID)
 	if err!=nil||agent.Status!=models.AgentOnline||agent.RevokedAt!=nil{return errResult("device unavailable")}
 	env,err:=tc.Store.GetL4Environment(ctx,agentID)

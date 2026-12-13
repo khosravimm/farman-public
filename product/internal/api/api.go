@@ -465,6 +465,9 @@ func (s *Server) Router() http.Handler {
 		// it does not replace the session. A leaked link is useless on its own.
 		r.Get("/exports/csv", s.exportCSV)
 		r.With(s.requirePermission(models.PermSettingsManage)).Put("/config", s.updateConfig)
+		r.With(s.requirePermission(models.PermSettingsManage)).Get("/config/farman-operational/{kind}/{id}",s.getFarmanOperational)
+		r.With(s.requirePermission(models.PermSettingsManage)).Put("/config/farman-operational/{kind}/{id}",s.updateFarmanOperational)
+		r.With(s.requirePermission(models.PermSettingsManage)).Delete("/config/farman-operational/{kind}/{id}",s.deleteFarmanOperational)
 		// Two mail transports: the account one carries password resets, the alerts
 		// one carries notifications and falls back to the account transport when it
 		// names no host. Each handler is bound to its profile here rather than
@@ -782,6 +785,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"farman_operational_scoped":true,
 		"ai": map[string]any{
 			"provider":    eff.AIProvider,
 			"base_url":    eff.AIBaseURL,

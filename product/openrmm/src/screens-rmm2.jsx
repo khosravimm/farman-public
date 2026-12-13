@@ -1204,6 +1204,9 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   const [enrollDays, setEnrollDays] = useState('30');
   const [enrollMinted, setEnrollMinted] = useState(null); // the minted token's record: its bounds
   const [selected, setSelected] = useState(null); // device id -> open the full detail drawer (same as the Devices tab)
+  const [limitsGroup,setLimitsGroup]=useState(null);
+  const operationalConfigQ=useQuery(['config'],()=>api.getConfig(),{});
+  useEffect(()=>{setLimitsGroup(null)},[site.id,focusDept]);
   useEffect(() => { setRenaming(false); setRename(site.name); setCreatingDept(false); setNewDept(''); setRenamingDept(null); setEnrollDept(''); }, [site.id]);
   // Clear a generated enrollment command when the selected site/department changes.
   useEffect(() => { setEnrollToken(null); setEnrollMinted(null); }, [site.id, focusDept]);
@@ -1362,6 +1365,10 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
                       {can('clients.manage') && renamingDept?.id !== g.id && <button onClick={() => setRenamingDept({ id: g.id, name: g.name, value: g.name })} title={t('site.renameNamed', { name: g.name })} className="text-faint hover:text-ink p-0.5"><Icon name="edit" size={12} /></button>}
                       {can('clients.manage') && <button onClick={() => setConfirmDelDept(g)} title={t('site.deleteDept')} className="text-faint hover:text-bad p-0.5"><Icon name="trash" size={12} /></button>}
                     </div>
+                    {can('settings.manage') && operationalConfigQ.data?.farman_operational_scoped && <>
+                      <Button size="sm" variant="secondary" onClick={()=>setLimitsGroup(cur=>cur===g.id?null:g.id)}>{t('cfg.farmanLimits')}</Button>
+                      {limitsGroup===g.id && <FarmanOperationalPanel key={g.id} fixedKind="group" fixedId={g.id} targetName={g.name} />}
+                    </>}
                     {items.length ? items.map(renderDevice) : <div className="text-[12px] text-faint px-0.5 py-1">{t('site.noDevicesDept')}</div>}
                   </div>
                 );
@@ -2801,6 +2808,7 @@ function ConfigPanel() {
         <div className="flex items-center gap-2 mb-3"><div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="devices" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.devices')}</div></div>
         <Field label={t('cfg.macosName')} hint={t('cfg.macosNameHint')}><Select value={form.macos_name} disabled={!can('settings.manage')} onChange={(e) => set('macos_name', e.target.value)}><option value="hostname">{t('cfg.macosNameHostname')}</option><option value="computer_name">{t('cfg.macosNameComputer')}</option></Select></Field>
       </Card>}
+      {c.farman_operational_scoped && <FarmanOperationalPanel />}
       <RemoteProviderSettings form={form} onChange={set} remote={c.remote} canManage={can('settings.manage')} />
       <Card className="p-4 md:col-span-2">
         <div className="flex items-center gap-2 mb-3"><div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="shield" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.server')}</div></div>
@@ -2813,6 +2821,70 @@ function ConfigPanel() {
     </div>
   );
 }
+
+// Operational settings have their own save action and do not rewrite provider
+// credentials or other configuration. Zero is the explicit unlimited choice.
+function FarmanOperationalPanel({ fixedKind, fixedId, targetName } = {}) {
+  const toast=useToast();
+  const [kind,setKind]=useState(fixedKind || 'device');
+  const [id,setId]=useState(fixedId || '');
+  const [targets,setTargets]=useState([]);
+  const [policy,setPolicy]=useState(null);
+  const [values,setValues]=useState({});
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const fields=[
+    ['autonomous_timeout_cap_seconds','cfg.farmanDuration',86400],
+    ['result_wait_seconds','cfg.farmanWait',86400],
+    ['output_page_bytes','cfg.farmanOutput',2097152],
+  ];
+  const accept=p=>{setPolicy(p);setValues(Object.fromEntries(Object.entries(p.override||p.effective.limits).map(([k,v])=>[k,String(v)])));};
+  useEffect(()=>{
+    if(fixedId)return;
+    let active=true;setTargets([]);setError('');setId('');setPolicy(null);
+    (kind==='device'?api.listDevices():api.listGroups()).then(response=>{
+      const rows=kind==='device'?response.devices:response.groups;
+      if(active)setTargets(Array.isArray(rows)?rows:[]);
+    }).catch(e=>{if(active)setError(e.message)});
+    return()=>{active=false};
+  },[kind,fixedId]);
+  useEffect(()=>{
+    let active=true;setPolicy(null);setError('');
+    if(id)api.getFarmanOperational(kind,id).then(p=>{if(active)accept(p)}).catch(e=>{if(active)setError(e.message)});
+    return()=>{active=false};
+  },[kind,id]);
+  const valid=!!policy&&fields.every(([key,,max])=>/^[0-9]+$/.test(values[key]||'')&&Number(values[key])<=max);
+  const save=async(inherit)=>{
+    if(!id||!policy||(!inherit&&!valid))return;
+    setBusy(true);setError('');
+    try{
+      const p=inherit?await api.inheritFarmanOperational(kind,id):await api.updateFarmanOperational(kind,id,Object.fromEntries(fields.map(([key])=>[key,Number(values[key])])));
+      accept(p);toast.success(t('cfg.saved'),t('cfg.farmanSaved'));
+    }catch(e){setError(e.message);toast.error(t('cfg.saveFailed'),e.message)}
+    finally{setBusy(false)}
+  };
+  return <Card className="p-4 space-y-3">
+    <div className="text-[13px] font-semibold text-ink">{t('cfg.farmanLimits')}</div>
+    <div className="text-[12px] text-muted">{t('cfg.farmanScopedHint')}</div>
+    {fixedId ? <p className="text-sm text-ink font-medium">{targetName || fixedId}</p> : <>
+    <Field label={t('cfg.farmanTargetType')}><Select value={kind} disabled={busy} onChange={e=>{setId('');setPolicy(null);setKind(e.target.value)}}><option value="device">{t('cfg.farmanDevice')}</option><option value="group">{t('cfg.farmanGroup')}</option></Select></Field>
+    <Field label={t('cfg.farmanTarget')}><Select value={id} disabled={busy} onChange={e=>{setPolicy(null);setId(e.target.value)}}><option value="">{t('cfg.farmanChoose')}</option>{targets.map(x=><option key={x.id} value={x.id}>{x.hostname||x.name||x.id} ({x.id.slice(0,8)})</option>)}</Select></Field>
+    </>}
+    {error&&<p role="alert" className="text-bad text-sm">{error}</p>}
+    {policy&&<>
+      <p className="text-sm text-muted">{t('cfg.farmanEffectiveSource')}: {t('cfg.farmanSource.'+policy.effective.source)}</p>
+      {fields.map(([key,label,max])=><Field key={key} label={t(label)}>
+        <div className="flex items-center gap-2">
+          <Input aria-label={t(label)} type="number" min={0} max={max} step={1} disabled={busy} value={values[key]??''} onChange={e=>setValues(v=>({...v,[key]:e.target.value}))}/>
+          <Button variant="secondary" disabled={busy} onClick={()=>setValues(v=>({...v,[key]:'0'}))}>{t('cfg.farmanUnlimited')}</Button>
+        </div>
+      </Field>)}
+      <div className="flex flex-wrap gap-2"><Button variant="primary" icon="check" disabled={!valid||busy} loading={busy} onClick={()=>save(false)}>{t('cfg.save')}</Button><Button variant="secondary" disabled={!policy.override||busy} onClick={()=>save(true)}>{t('cfg.farmanInherit')}</Button></div>
+    </>}
+  </Card>;
+}
+
+window.FarmanOperationalPanel = FarmanOperationalPanel;
 
 // SMTPPanel configures the alert mail transport. Separate from the Configuration
 // tab because it carries its own save and a test send: proving delivery works is

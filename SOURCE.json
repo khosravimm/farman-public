@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "product": "Farman",
-  "engineering_revision": "5937cc3d18f126896fdf799e57bd66976d25362b",
-  "product_tree": "ef085d742904e96ce0e4eab5d92ab26b059f1083",
-  "files": 860,
+  "engineering_revision": "27fadc930869f6f243b75e223bbb9b953e55eeb3",
+  "product_tree": "1029aa4aeef4063fe3de29dde54483b8945202a3",
+  "files": 869,
   "status": "SOURCE_CANDIDATE_NOT_RELEASED"
 }

@@ -54,7 +54,8 @@ var nameFilter = regexp.MustCompile(`^[A-Za-z0-9 ._@:+-]{1,64}$`)
 var deviceQueries = map[string]map[string]queryParam{
 	DeviceQueryProcesses: {
 		"sort":  {enum: []string{"cpu", "memory"}, def: "cpu"},
-		"limit": {min: 1, max: 25, def: "15"},
+		"limit": {min: 0, max: 2147483647, def: "15"},
+		"offset": {min: 0, max: 2147483647},
 	},
 	DeviceQueryServices: {
 		"name":  {pattern: nameFilter},
@@ -63,7 +64,8 @@ var deviceQueries = map[string]map[string]queryParam{
 	DeviceQueryEvents: {
 		"hours":  {min: 1, max: 72, def: "24"},
 		"source": {pattern: nameFilter},
-		"limit":  {min: 1, max: 100, def: "50"},
+		"limit":  {min: 0, max: 2147483647, def: "50"},
+		"offset": {min: 0, max: 2147483647},
 	},
 	DeviceQueryDisk: {},
 	DeviceQueryNetwork: {
@@ -73,7 +75,8 @@ var deviceQueries = map[string]map[string]queryParam{
 	"workspace_files": {"limit": {min: 1, max: 32, def: "20"}, "path": {pattern: workspacePath, def: "."}},
 	DeviceQuerySoftware: {
 		"name":  {pattern: nameFilter},
-		"limit": {min: 1, max: 200, def: "100"},
+		"limit": {min: 0, max: 2147483647, def: "100"},
+		"offset": {min: 0, max: 2147483647},
 	},
 }
 
@@ -126,6 +129,7 @@ func NormalizeDeviceQuery(req DeviceQueryRequest) (DeviceQueryRequest, error) {
 				return req, fmt.Errorf("%s must be one of %s", name, strings.Join(p.enum, ", "))
 			}
 		case p.max > 0:
+			if name == "limit" && p.min == 0 && strings.EqualFold(v,"unlimited") { v="0" }
 			n, err := strconv.Atoi(v)
 			if err != nil || n < p.min || n > p.max {
 				return req, fmt.Errorf("%s must be a whole number from %d to %d", name, p.min, p.max)
@@ -148,4 +152,22 @@ func NormalizeDeviceQuery(req DeviceQueryRequest) (DeviceQueryRequest, error) {
 func DeviceQueryInt(req DeviceQueryRequest, name string) int {
 	n, _ := strconv.Atoi(req.Params[name])
 	return n
+}
+
+// DeviceQueryUsesPaging identifies requests that cannot be interpreted by
+// the legacy agent. The existing query names and native access checks remain.
+func DeviceQueryUsesPaging(req DeviceQueryRequest) bool {
+ legacyMax:=0
+ switch req.Query{
+ case DeviceQueryProcesses:legacyMax=25
+ case DeviceQuerySoftware:legacyMax=200
+ case DeviceQueryEvents:legacyMax=100
+ default:return false
+ }
+ if _,ok:=req.Params["offset"];ok{return true}
+ if v,ok:=req.Params["limit"];ok{
+  n,e:=strconv.Atoi(v)
+  return e!=nil||n==0||n>legacyMax
+ }
+ return false
 }

@@ -117,7 +117,7 @@ func TestDeviceQueryRefusesWhatTheCatalogDoesNotHold(t *testing.T) {
 	for _, script := range []string{
 		`not json`,
 		`{"query":"files","params":{"path":"/etc/shadow"}}`,
-		`{"query":"processes","params":{"limit":"1000"}}`,
+		`{"query":"processes","params":{"limit":"-1"}}`,
 		`{"query":"services","params":{"name":"x; rm -rf /"}}`,
 		`{"query":"disk","params":{"extra":"1"}}`,
 	} {

@@ -17,6 +17,7 @@ import (
 	"github.com/p1ngu/rmm/internal/protocol"
 	"github.com/p1ngu/rmm/internal/scriptvars"
 	"github.com/p1ngu/rmm/internal/store"
+ "github.com/p1ngu/rmm/internal/settings"
 )
 
 // Store is the persistence surface the job service needs. *store.Store satisfies
@@ -163,7 +164,7 @@ func (s *Service) usableAgent(ctx context.Context, agentID string) (*models.Agen
 // ProposeQuery creates an approval-gated device query: what the AI does when
 // the caller's role does not allow it to query on its own. Once approved it
 // runs exactly like an autonomous one.
-func (s *Service) ProposeQuery(ctx context.Context, agentID string, req protocol.DeviceQueryRequest, description, createdBy string) (*models.Job, error) {
+func (s *Service) ProposeQuery(ctx context.Context, agentID string, req protocol.DeviceQueryRequest, description, createdBy string, timeoutSec ...int) (*models.Job, error) {
 	a, err := s.usableAgent(ctx, agentID)
 	if err != nil {
 		return nil, err
@@ -171,12 +172,16 @@ func (s *Service) ProposeQuery(ctx context.Context, agentID string, req protocol
 	if err := agentAcceptsAutonomy(a); err != nil {
 		return nil, err
 	}
+	if err := agentAcceptsQueryPaging(a,req);err!=nil{return nil,err}
+	timeout,err:=resolveJobTimeout(timeoutSec)
+	if err!=nil{return nil,err}
+	if len(timeoutSec)>0&&timeout>90&&!models.SupportsFarmanPagedQueries(a.Version){return nil,fmt.Errorf("query timeout above 90 seconds requires Farman agent .6")}
 	raw, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
 	j, err := s.store.CreateJob(ctx, &models.Job{
-		AgentID: agentID, Type: models.JobDeviceQuery, Description: description, Script: string(raw),
+		AgentID: agentID, Type: models.JobDeviceQuery, Description: description, Script: string(raw), TimeoutSec:timeout,
 		Status: models.JobAwaitingApproval, RequiresApproval: true, CreatedBy: createdBy,
 	})
 	if err != nil {
@@ -309,6 +314,10 @@ func (s *Service) startAutonomous(ctx context.Context, j *models.Job, basis, rel
 		if j.Type != models.JobDeviceQuery {
 			return nil, fmt.Errorf("an autonomous query must be a device query")
 		}
+		var req protocol.DeviceQueryRequest
+		if json.Unmarshal([]byte(j.Script),&req)==nil {
+			if err:=agentAcceptsQueryPaging(a,req);err!=nil{return nil,err}
+		}
 	case models.AutonomyPreapproved:
 		if j.Type != models.JobRunScript || j.ScriptID == nil {
 			return nil, fmt.Errorf("a pre-approved action must run a library script")
@@ -331,8 +340,14 @@ func (s *Service) startAutonomous(ctx context.Context, j *models.Job, basis, rel
 	if err != nil {
 		return nil, err
 	}
-	if timeout > models.MaxAutonomousJobTimeoutSec {
-		return nil, fmt.Errorf("autonomous jobs may not exceed %d seconds", models.MaxAutonomousJobTimeoutSec)
+	cap := s.cfg.AutonomousTimeoutCapSeconds()
+	if reader,ok:=s.store.(settings.FarmanOperationalReader);ok{
+		resolved,err:=settings.FarmanOperationalForDevice(ctx,reader,s.cfg,a)
+		if err!=nil{return nil,fmt.Errorf("operational settings unavailable: %w",err)}
+		cap=resolved.Limits.AutonomousTimeoutCapSeconds
+	}
+	if cap > 0 && timeout > cap {
+		return nil, fmt.Errorf("autonomous jobs may not exceed configured %d seconds", cap)
 	}
 	j.TimeoutSec = timeout
 	j.Status = models.JobPending
@@ -966,6 +981,17 @@ func (s *Service) dispatch(ctx context.Context, j *models.Job) {
 	if j.Autonomy != models.AutonomyNone {
 		return
 	} // autonomous jobs run now or never
+	if j.Type==models.JobDeviceQuery {
+		var req protocol.DeviceQueryRequest
+		if json.Unmarshal([]byte(j.Script),&req)==nil&&protocol.DeviceQueryUsesPaging(req){
+			a,e:=s.usableAgent(ctx,j.AgentID)
+			if e!=nil{return}
+			if err:=agentAcceptsQueryPaging(a,req);err!=nil{
+				if j.Status==models.JobPending{_,_=s.store.FinalizeInFlightJob(ctx,j.ID,models.JobFailed,2,"",err.Error())}
+				return
+			}
+		}
+	}
 	msg := protocol.JobMsg{JobID: j.ID, Type: j.Type, Shell: j.Shell, Script: j.Script, TimeoutSec: j.TimeoutSec, Params: j.Params}
 	revision, err := s.attachVars(ctx, &msg, j)
 	if err != nil {
@@ -1226,4 +1252,13 @@ func encode(typ string, payload any) ([]byte, error) {
 		return nil, err
 	}
 	return json.Marshal(protocol.Envelope{Type: typ, Data: data})
+}
+
+// Prevent new paging requests from reaching an older agent. Scope and job
+// authorization continue to be checked independently by existing paths.
+func agentAcceptsQueryPaging(a *models.Agent, req protocol.DeviceQueryRequest) error {
+ if protocol.DeviceQueryUsesPaging(req)&&!models.SupportsFarmanPagedQueries(a.Version){
+  return fmt.Errorf("paged query requires Farman agent %s; device reports %s",models.FarmanPagedQueryAgentVersion,a.Version)
+ }
+ return nil
 }
