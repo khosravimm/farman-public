@@ -161,3 +161,23 @@ test('sorting by last boot puts the longest-running devices first, devices witho
   assert.equal(ids(sortDevices(list(), (d) => d.last_boot_at || '', 'asc')), 'cadb');
   assert.equal(ids(sortDevices(list(), (d) => d.last_boot_at || '', 'desc')), 'dacb');
 });
+
+test('device hostname is a native accessible button and opens the exact device once', () => {
+  const sandbox = { React: { createElement: h } };
+  vm.createContext(sandbox);
+  vm.runInContext(transformSync(between('function DeviceNameButton(', 'function DevicesScreen('), { loader: 'jsx' }).code, sandbox);
+  const opened = [];
+  let stopped = 0;
+  const device = { id: 'dev-1', hostname: 'lab-ai' };
+  const button = sandbox.DeviceNameButton({ device, onOpen: (id) => opened.push(id) });
+  assert.equal(button.type, 'button');
+  assert.equal(button.props.type, 'button');
+  assert.equal(text(button), 'lab-ai');
+  assert.match(button.props.className, /focus-visible:outline-2/);
+  button.props.onClick({ stopPropagation: () => { stopped++; } });
+  assert.equal(stopped, 1, 'hostname click must not bubble to the row');
+  assert.deepEqual(opened, ['dev-1']);
+  const screen = between('function DevicesScreen(', 'function DeviceL4GrantStatus(');
+  assert.match(screen, /<DeviceNameButton device=\{d\} onOpen=\{setSelected\} \/>/);
+  assert.match(screen, /data-agent-id=\{d\.id\} onClick=\{\(\) => setSelected\(d\.id\)\}/);
+});
