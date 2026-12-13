@@ -38,3 +38,21 @@ func TestEveryCatalogQueryNormalizesWithDefaults(t *testing.T) {
 		t.Fatalf("catalog = %v", DeviceQueryNames())
 	}
 }
+
+func TestFarmanQueryPagingNormalization(t *testing.T){
+ for _,q:=range []string{DeviceQueryProcesses,DeviceQuerySoftware,DeviceQueryEvents}{
+  for _,v:=range []string{"0","unlimited","Unlimited","500"}{
+   req,e:=NormalizeDeviceQuery(DeviceQueryRequest{Query:q,Params:map[string]string{"limit":v,"offset":"25"}})
+   if e!=nil||!DeviceQueryUsesPaging(req)||req.Params["offset"]!="25"{t.Fatal(req,e)}
+   if strings.EqualFold(v,"unlimited")&&req.Params["limit"]!="0"{t.Fatal(req)}
+  }
+  for _,v:=range []string{"-1","2147483648","5;id"}{
+   if _,e:=NormalizeDeviceQuery(DeviceQueryRequest{Query:q,Params:map[string]string{"limit":v}});e==nil{t.Fatal(v)}
+  }
+  req,e:=NormalizeDeviceQuery(DeviceQueryRequest{Query:q})
+  if e!=nil||DeviceQueryUsesPaging(req){t.Fatal(req,e)}
+ }
+ for _,q:=range []string{"workspace_files"}{
+  if _,e:=NormalizeDeviceQuery(DeviceQueryRequest{Query:q,Params:map[string]string{"limit":"unlimited"}});e==nil{t.Fatal(q)}
+ }
+}

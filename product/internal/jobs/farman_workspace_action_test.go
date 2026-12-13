@@ -42,7 +42,9 @@ func TestFarmanWorkspaceActionDispatchGuards(t *testing.T){
 func TestFarmanWorkspaceActionReviewedReleaseCompatibility(t *testing.T) {
  for _, tc := range []struct {version string; want bool}{
   {"0.13.3-farman.3",false}, {"0.13.3-farman.4",true}, {"0.13.3-farman.5",true},
-  {"0.13.3-farman.5.lab.123456789abc",false}, {"0.13.3-farman.6",false}, {"",false},
+  // The explicitly version-gated paging candidate was added by ec3af6c3dd1f.
+  {"0.13.3-farman.5.lab.123456789abc",false}, {"0.13.3-farman.6",true},
+  {"0.13.3-farman.6.lab.123456789abc",false}, {"0.13.3-farman.7",false}, {"",false},
  } {
   if got:=supportsFarmanWorkspaceAction(tc.version); got!=tc.want {t.Errorf("version %q: got %v, want %v",tc.version,got,tc.want)}
  }

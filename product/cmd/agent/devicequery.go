@@ -44,7 +44,9 @@ func deviceQuery(ctx context.Context, script string) (int, string, string) {
 	if err != nil {
 		return 2, "", err.Error()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	// The agent's job context already carries the requested execution deadline.
+	// Only standalone callers without a deadline use the legacy fallback.
+	ctx, cancel := deviceQueryContext(ctx)
 	defer cancel()
 	var result any
 	switch req.Query {
@@ -70,14 +72,9 @@ func deviceQuery(ctx context.Context, script string) (int, string, string) {
 	if err != nil {
 		return 1, "", err.Error()
 	}
-	out, _ := json.Marshal(map[string]any{
-		"query": req.Query, "params": req.Params, "os": runtime.GOOS,
-		"collected": time.Now().UTC().Format(time.RFC3339), "result": result,
-	})
-	if len(out) > protocol.MaxDeviceQueryOutput {
-		return 0, string(out[:protocol.MaxDeviceQueryOutput]), "[output truncated]"
-	}
-	return 0, string(out), ""
+	out, err := marshalDeviceQueryResponse(req,result,time.Now())
+	if err != nil {return 1,"",err.Error()}
+	return 0,string(out),""
 }
 
 func matchesName(filter string, names ...string) bool {
@@ -141,15 +138,11 @@ func queryProcesses(ctx context.Context, req protocol.DeviceQueryRequest) (any, 
 		rows = append(rows, row)
 	}
 	if req.Params["sort"] == "memory" {
-		sort.Slice(rows, func(i, j int) bool { return rows[i].MemoryMB > rows[j].MemoryMB })
+		sort.Slice(rows, func(i, j int) bool { if rows[i].MemoryMB==rows[j].MemoryMB{return rows[i].PID<rows[j].PID};return rows[i].MemoryMB > rows[j].MemoryMB })
 	} else {
-		sort.Slice(rows, func(i, j int) bool { return rows[i].CPUPercent > rows[j].CPUPercent })
+		sort.Slice(rows, func(i, j int) bool { if rows[i].CPUPercent==rows[j].CPUPercent{return rows[i].PID<rows[j].PID};return rows[i].CPUPercent > rows[j].CPUPercent })
 	}
-	limit := protocol.DeviceQueryInt(req, "limit")
-	if len(rows) > limit {
-		rows = rows[:limit]
-	}
-	return map[string]any{"processes": rows, "total": len(procs), "cpu_count": runtime.NumCPU()}, nil
+	return deviceQueryRows[procRow]{key:"processes",rows:rows,meta:map[string]any{"total":len(procs),"cpu_count":runtime.NumCPU()}},nil
 }
 
 func round1(f float64) float64 {
@@ -360,11 +353,7 @@ func queryEvents(ctx context.Context, req protocol.DeviceQueryRequest) (any, err
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Time > out[j].Time })
-	matched := len(out)
-	if limit := protocol.DeviceQueryInt(req, "limit"); len(out) > limit {
-		out = out[:limit]
-	}
-	return map[string]any{"events": out, "matched": matched, "hours": hours, "levels": "errors and critical"}, nil
+	return eventQueryRows(out,len(rows),hours,runtime.GOOS),nil
 }
 
 func eventsWindows(ctx context.Context, hours int) ([]eventRow, error) {
@@ -694,11 +683,12 @@ func querySoftware(ctx context.Context, req protocol.DeviceQueryRequest) (any, e
 			out = append(out, sw)
 		}
 	}
-	matched := len(out)
-	if limit := protocol.DeviceQueryInt(req, "limit"); len(out) > limit {
-		out = out[:limit]
-	}
-	return map[string]any{"software": out, "matched": matched}, nil
+	// Sort on the complete serialized record for deterministic ordering within each observation.
+	type keyedSoftware struct{ row map[string]string; key string }; keyed:=make([]keyedSoftware,len(out))
+	for i,row:=range out{b,_:=json.Marshal(row);keyed[i]=keyedSoftware{row,string(b)}}
+	sort.SliceStable(keyed,func(i,j int)bool{return keyed[i].key<keyed[j].key})
+	for i,row:=range keyed{out[i]=row.row}
+	return deviceQueryRows[map[string]string]{key:"software",rows:out,meta:map[string]any{"matched":len(out)}},nil
 }
 
 // ---- parameters of a released script ----
@@ -766,4 +756,22 @@ func (b *queryCapture) Write(p []byte) (int, error) {
 		b.buf.Write(p)
 	}
 	return n, nil
+}
+
+// Never impose an earlier deadline on a real Job. The caller retains
+// cancellation authority; standalone calls preserve their previous fallback.
+func deviceQueryContext(ctx context.Context)(context.Context,context.CancelFunc){
+ if _,ok:=ctx.Deadline();ok{return context.WithCancel(ctx)}
+ return context.WithTimeout(ctx,90*time.Second)
+}
+func eventQueryRows(rows []eventRow,scanned,hours int,platform string) deviceQueryRows[eventRow] {
+ scanLimit:=500
+ if platform=="darwin"{scanLimit=2000}
+ return deviceQueryRows[eventRow]{key:"events",rows:rows,meta:map[string]any{
+  "matched":len(rows),"hours":hours,"levels":"errors and critical",
+  "source_records_read":scanned,"source_scan_limit":scanLimit,
+  "source_limit_may_have_been_reached":scanned>=scanLimit,
+  "message_format":"first-line preview (up to 300 characters)",
+  "coverage":"captured source records only; not a complete log export",
+ }}
 }

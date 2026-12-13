@@ -478,7 +478,7 @@ function Shell() {
   const [route, setRoute] = useState({ name: 'dashboard', params: {} });
   const [theme, setTheme] = useState(() => localStorage.getItem('rmm-theme') || 'dark');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const navigate = (name, params = {}) => { setRoute({ name, params }); setMobileNavOpen(false); };
+  const navigate = (name, params = {}) => { if(window.farmanOperationalLeaveAllowed?.()===false)return; setRoute({ name, params }); setMobileNavOpen(false); };
 
   uE(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -596,7 +596,7 @@ function App() {
     restoreConsoleAuth(api, window, AUTH_KEY).then(setAuth);
   }, []);
 
-  const logout = async () => { setAuth(undefined); await api.logout(); setAuth(null); };
+  const logout = async () => { if(window.farmanOperationalLeaveAllowed?.()===false)return; setAuth(undefined); await api.logout(); setAuth(null); };
 
   // A reset link wins over a live session: the person following it is proving
   // control of the mailbox precisely because they cannot get in the normal way,

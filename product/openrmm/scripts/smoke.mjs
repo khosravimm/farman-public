@@ -101,7 +101,10 @@ const suppressions = [
 ];
 const suppressionQueries = [];
 
+const ops=new Map();
+let failOperationalList=false, failOperationalRead=false, failOperationalWrite=false;
 const remoteConfig = {
+  farman_operational_scoped:true,farman_operational_manage:true,
   ai: { provider: 'openai-compatible', base_url: '', model: '', api_key_set: true, configured: true },
   remote: { default: 'native', providers: ['native', 'meshcentral', 'rustdesk'], meshcentral_enabled: true, meshcentral_url: 'https://mesh.example.invalid', meshcentral_user: 'admin', meshcentral_token_set: true, meshcentral_shared_account: true, meshcentral_match_hostname: false, rustdesk_enabled: false, guest_access: false, e2e_policy: 'preferred' },
   jobs: { allow_unapproved: false }, server: { version: 'e2e', base_url: 'https://agents.example.invalid' },
@@ -260,6 +263,19 @@ const server = createServer(async (req, res) => {
         if (req.method === 'PUT') rulePrefs = payload.rules;
         return json(res, 200, { email: 'e2e@example.invalid', delivery_configured: true, subscriptions: [{ event_type: 'agent_offline', enabled: true }], rules: rulePrefs, available_rules: [...ruleChecks, ...extraChecks].map(({ id, name, type }) => ({ id, name, type })) });
       }
+      if (pathname.startsWith('/api/config/farman-operational/')) {
+        if(!remoteConfig.farman_operational_manage)return json(res,403,{error:'native administrator session required'});
+        if(req.method==='GET'&&failOperationalRead){failOperationalRead=false;return json(res,503,{error:'Fixture policy unavailable'});}
+        if(req.method==='PUT'&&failOperationalWrite){failOperationalWrite=false;return json(res,503,{error:'Fixture save unavailable'});}
+        const [kind,id]=pathname.split('/').slice(-2);
+        const key=kind+'/'+id;
+        if(req.method==='PUT')ops.set(key,payload);
+        if(req.method==='DELETE')ops.delete(key);
+        const override=ops.get(key)||null;
+        const group=kind==='device'&&fleet.find(d=>d.id===id)?.group_id;
+        const inherited=group&&ops.get('group/'+group);
+        const members=fleet.filter(d=>d.group_id===id); const overrides=members.filter(d=>ops.has('device/'+d.id)).length; return json(res,200,{kind,id,override,...(kind==='group'?{impact:{total_devices:members.length,device_overrides:overrides,inheriting_devices:members.length-overrides}}:{}),effective:{limits:override||inherited||{autonomous_timeout_cap_seconds:600,result_wait_seconds:30,output_page_bytes:16384},source:override?kind:inherited?'group':'default',source_id:override?id:inherited?group:''}});
+      }
       if (pathname === '/api/config') {
         if (req.method === 'PUT') {
           if (payload?.remote?.default && !['native', 'meshcentral', 'rustdesk'].includes(payload.remote.default)) return json(res, 400, { error: 'invalid remote provider' });
@@ -302,6 +318,7 @@ const server = createServer(async (req, res) => {
       if (pathname === '/api/alerts') return json(res, 200, { alerts: [] });
       if (pathname === '/api/sites') return json(res, 200, { sites: [{ id: 'site-main', client_id: 'client-north', name: 'Primary' }, { id: 'site-remote', client_id: 'client-south', name: 'Remote site' }] });
       if (pathname === '/api/clients') return json(res, 200, { clients: [{ id: 'client-north', name: 'Acme North' }, { id: 'client-south', name: 'Acme South' }] });
+      if (pathname === '/api/groups'&&failOperationalList){failOperationalList=false;return json(res,503,{error:'Fixture list unavailable'});}
       if (pathname === '/api/groups') return json(res, 200, { groups: [{ id: 'dept-ops', site_id: 'site-main', name: 'Operations' }] });
       if (pathname === '/api/chat/sessions') return json(res, 200, { sessions: [] });
       return json(res, 200, {});
@@ -1320,6 +1337,163 @@ function assertMobile(result, pattern) {
   assert.ok(Number(scrollWidth) <= Number(viewportWidth) + 1, `mobile page overflows horizontally: ${scrollWidth} > ${viewportWidth}`);
 }
 
+async function farmanOperationalCentralFlow(){
+ const wait=async(fn)=>{for(let i=0;i<160;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,50))}throw Error("Timed out: "+fn+" BODY: "+document.body.innerText.slice(-4500)+" ERR: "+(document.documentElement.dataset.smokeError||""))};
+ const button=(text,root=document)=>[...root.querySelectorAll('button')].find(x=>x.textContent.trim()===text);
+ const select=(value)=>[...document.querySelectorAll('select')].find(x=>[...x.options].some(o=>o.value===value));
+ const change=(el,v)=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(el,v);el.dispatchEvent(new Event('change',{bubbles:true}))};
+ const cap=()=>document.querySelector('input[aria-label="Autonomous routine duration cap (seconds)"]');
+ const card=()=>cap()?.closest('.rounded-2xl')||cap()?.closest('.space-y-3');
+ const near=(text)=>button(text,card()||document);
+ (await wait(()=>button('Users & Settings'))).click();
+ (await wait(()=>button('Configuration'))).click();
+ change(await wait(()=>select('group')),'group');
+ change(await wait(()=>select('dept-ops')),'dept-ops');
+ await wait(cap);
+ (await wait(()=>document.querySelector('button[aria-label="Autonomous routine duration cap (seconds): Unlimited"]'))).click();
+ await wait(()=>cap()?.value==='0');
+ await wait(()=>document.body.textContent.includes('Unsaved changes'));
+ let confirmations=0;let allowLeave=false;
+ window.confirm=()=>{confirmations++;return allowLeave};
+ (await wait(()=>button('Devices'))).click();
+ await wait(()=>confirmations===1);
+ if(cap()?.value!=='0'||!document.body.textContent.includes('Unsaved changes'))throw Error('Shell cancel lost draft');
+ (await wait(()=>button('Users'))).click();
+ await wait(()=>confirmations===2);
+ if(cap()?.value!=='0')throw Error('Settings tab cancel lost draft');
+ if(!select('device').disabled)throw Error('dirty target selector not disabled');
+ if(!document.body.textContent.includes('Current group: 2 devices; 2 inherit; 0 have overrides.'))throw Error('group impact absent');
+ (await wait(()=>near('Save explicit policy'))).click();
+ await wait(()=>document.body.textContent.includes('Effective policy source: Device group'));
+ change(await wait(()=>select('device')),'device');
+ change(await wait(()=>select('dev-1')),'dev-1');
+ await wait(()=>cap()?.value==='0');
+ if(!document.body.textContent.includes('Effective policy source: Device group'))throw Error('Missing inherited policy source');
+ const input=cap();
+ Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'120');
+ input.dispatchEvent(new Event('input',{bubbles:true}));
+ await wait(()=>cap()?.value==='120');
+ (await wait(()=>near('Save explicit policy'))).click();
+ await wait(()=>document.body.textContent.includes('Effective policy source: Device override'));
+ (await wait(()=>near('Remove override / inherit'))).click();
+ await wait(()=>cap()?.value==='0'&&document.body.textContent.includes('Effective policy source: Device group'));
+ (await wait(()=>button('Devices'))).click();
+ (await wait(()=>button('SMOKE-PC'))).click();
+ (await wait(()=>button('Farman operational limits'))).click();
+ await wait(()=>cap()?.value==='0');
+ if(select('dev-2'))throw Error('Fixed device editor exposes target picker');
+ const field=cap();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'321');field.dispatchEvent(new Event('input',{bubbles:true}));
+ await wait(()=>cap()?.value==='321'&&document.body.textContent.includes('Unsaved changes'));
+ (await wait(()=>button('Inventory'))).click();
+ await wait(()=>confirmations===3);
+ if(cap()?.value!=='321')throw Error('Device tab cancel lost draft');
+ allowLeave=true;
+ (await wait(()=>button('Inventory'))).click();
+ await wait(()=>!cap());
+ (await wait(()=>button('Farman operational limits'))).click();
+ await wait(()=>cap()?.value==='0');
+ if(confirmations!==4)throw Error('Unexpected confirmation count '+confirmations);
+ document.documentElement.dataset.operationalAudit='passed';
+ return true;
+}
+async function farmanOperationalGroupFlow(){
+ const wait=async(fn)=>{for(let i=0;i<200;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,50))}throw Error("Timed out: "+fn+" BODY: "+document.body.innerText.slice(-4000))};
+ const button=(text)=>[...document.querySelectorAll('button')].find(x=>x.isConnected&&x.textContent.trim()===text);
+ const findTree=(name)=>[...document.querySelectorAll('button')].find(x=>x.isConnected&&[...x.children].some(y=>y.tagName==='SPAN'&&y.textContent.trim()===name));
+ await wait(()=>document.body.innerText.includes('Organize your fleet into clients and sites.'));
+ const group=await wait(()=>findTree('Operations'));
+ group.click();
+ await wait(()=>document.body.innerText.includes('Smoke device'));
+ (await wait(()=>button('Farman operational limits'))).click();
+ const cap=()=>document.querySelector('input[aria-label="Autonomous routine duration cap (seconds)"]');
+ await wait(()=>cap()?.value==='600');
+ (await wait(()=>document.querySelector('button[aria-label="Autonomous routine duration cap (seconds): Unlimited"]'))).click();
+ await wait(()=>cap()?.value==='0');
+ await wait(()=>document.body.textContent.includes('Unsaved changes'));
+ let confirmations=0;
+ window.confirm=()=>{confirmations++;return false};
+ (await wait(()=>button('Farman operational limits'))).click();
+ await wait(()=>confirmations===1);
+ if(cap()?.value!=='0')throw Error('Group collapse cancel lost draft');
+ (await wait(()=>button('Save explicit policy'))).click();
+ await wait(()=>document.body.textContent.includes('Effective policy source: Device group'));
+ if(!document.body.textContent.includes('Current group: 2 devices; 2 inherit; 0 have overrides.'))throw Error('Direct group impact missing');
+ document.documentElement.dataset.operationalAudit='passed';return true;
+}
+
+async function farmanOperationalRecoveryFlow(){
+ const wait=async(fn)=>{for(let i=0;i<200;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,50))}throw Error("Timed out: "+fn+" BODY: "+document.body.innerText.slice(-4000))};
+ const button=text=>[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===text);
+ const select=value=>[...document.querySelectorAll('select')].find(x=>[...x.options].some(o=>o.value===value));
+ const change=(el,v)=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(el,v);el.dispatchEvent(new Event('change',{bubbles:true}))};
+ const cap=()=>document.querySelector('input[aria-label="Autonomous routine duration cap (seconds)"]');
+ (await wait(()=>button('Users & Settings'))).click();
+ (await wait(()=>button('Configuration'))).click();
+ change(await wait(()=>select('group')),'group');
+ await wait(()=>document.body.textContent.includes('Fixture list unavailable'));
+ (await wait(()=>button('Retry'))).click();
+ change(await wait(()=>select('dept-ops')),'dept-ops');
+ await wait(()=>document.body.textContent.includes('Fixture policy unavailable'));
+ if(cap())throw Error('Policy form shown without loaded policy');
+ (await wait(()=>button('Retry'))).click();
+ await wait(()=>cap()?.value==='600');
+ (await wait(()=>document.querySelector('button[aria-label="Autonomous routine duration cap (seconds): Unlimited"]'))).click();
+ await wait(()=>cap()?.value==='0'&&document.body.textContent.includes('Unsaved changes'));
+ (await wait(()=>button('Save explicit policy'))).click();
+ await wait(()=>document.body.textContent.includes('Fixture save unavailable'));
+ if(cap()?.value!=='0'||!document.body.textContent.includes('Unsaved changes'))throw Error('Failed save lost draft');
+ (await wait(()=>button('Save explicit policy')&&!button('Save explicit policy').disabled&&button('Save explicit policy'))).click();
+ await wait(()=>document.body.textContent.includes('Effective policy source: Device group'));
+ document.documentElement.dataset.operationalRecovery='passed';return true;
+}
+async function farmanOperationalRestrictedFlow(){
+ const wait=async(fn)=>{for(let i=0;i<200;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,50))}throw Error("Timed out: "+fn+" BODY: "+document.body.innerText.slice(-4000))};
+ const button=text=>[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===text);
+ const absent=()=>{if(document.body.textContent.includes('Farman operational limits'))throw Error('Restricted session displays operational editor');};
+ (await wait(()=>button('Users & Settings'))).click();
+ (await wait(()=>button('Configuration'))).click();
+ await wait(()=>document.body.textContent.includes('MeshCentral'));
+ absent();
+ (await wait(()=>button('Devices'))).click();
+ (await wait(()=>button('SMOKE-PC'))).click();
+ await wait(()=>button('Inventory'));
+ absent();
+ document.documentElement.dataset.operationalRestricted='passed';return true;
+}
+
+async function farmanOperationalSmoke(chrome) {
+  const count=()=>apiRequests.filter(r=>r.pathname.startsWith('/api/config/farman-operational/')&&r.method!=='GET');
+  const begin=count().length;
+  ops.clear();
+  assertBrowser(await runMobileChrome(chrome,baseURL+'/authenticated/',{width:1280,flow:farmanOperationalCentralFlow}), /data-operational-audit="passed"/);
+  assert.deepEqual(count().slice(begin).map(r=>[r.method,r.pathname]), [
+    ['PUT','/api/config/farman-operational/group/dept-ops'],
+    ['PUT','/api/config/farman-operational/device/dev-1'],
+    ['DELETE','/api/config/farman-operational/device/dev-1'],
+  ], 'cancel and discard do not send mutation requests');
+  assert.equal(ops.get('group/dept-ops').autonomous_timeout_cap_seconds,0);
+  assert.equal(ops.has('device/dev-1'),false);
+  ops.clear();
+  const afterCentral=count().length;
+  assertBrowser(await runMobileChrome(chrome,baseURL+'/authenticated/?route=Clients%20%26%20Sites',{width:1280,flow:farmanOperationalGroupFlow}), /data-operational-audit="passed"/);
+  assert.deepEqual(count().slice(afterCentral).map(r=>[r.method,r.pathname]), [['PUT','/api/config/farman-operational/group/dept-ops']]);
+  assert.equal(ops.get('group/dept-ops').autonomous_timeout_cap_seconds,0);
+  ops.clear();
+  console.log('FARMAN_OPERATIONAL_SMOKE_PASS central + group');
+  failOperationalList=failOperationalRead=failOperationalWrite=true;
+  const recoveryStart=count().length;
+  assertBrowser(await runMobileChrome(chrome,baseURL+'/authenticated/',{width:1280,flow:farmanOperationalRecoveryFlow}), /data-operational-recovery="passed"/);
+  assert.equal(count().length-recoveryStart,2,'failed save followed by explicit retry');
+  assert.equal(ops.get('group/dept-ops').autonomous_timeout_cap_seconds,0);
+  ops.clear();
+  const restrictedStart=apiRequests.filter(r=>r.pathname.startsWith('/api/config/farman-operational/')).length;
+  remoteConfig.farman_operational_manage=false;
+  try { assertBrowser(await runMobileChrome(chrome,baseURL+'/authenticated/',{width:1280,flow:farmanOperationalRestrictedFlow}), /data-operational-restricted="passed"/); }
+  finally { remoteConfig.farman_operational_manage=true; }
+  assert.equal(apiRequests.filter(r=>r.pathname.startsWith('/api/config/farman-operational/')).length,restrictedStart,'restricted editor makes no policy requests');
+  console.log('FARMAN_OPERATIONAL_SMOKE_PASS recovery + restricted capability');
+}
+
 try {
   const response = await fetch(baseURL + '/');
   assert.equal(response.status, 200);
@@ -1333,9 +1507,12 @@ try {
   assert.equal((await fetch(baseURL + '/assets/missing.js')).status, 404, 'missing assets must return 404');
 
   const candidates = [process.env.CHROME_BIN, 'google-chrome', 'chromium', 'chromium-browser'].filter(Boolean);
-  const chrome = candidates.find((candidate) => spawnSync(candidate, ['--version'], { stdio: 'ignore' }).status === 0);
+  const operationalOnly = process.env.FARMAN_OPERATIONAL_SMOKE_ONLY === '1';
+  const chrome = operationalOnly && process.env.CHROME_BIN ? process.env.CHROME_BIN : candidates.find((candidate) => spawnSync(candidate, ['--version'], { stdio: 'ignore' }).status === 0);
+  if(operationalOnly)assert.ok(chrome,'Operational smoke requires Chrome');
   if (process.env.OPENRMM_REQUIRE_BROWSER === '1') assert.ok(chrome, 'CI browser E2E requires Chrome');
-  if (chrome) {
+  if (chrome) await farmanOperationalSmoke(chrome);
+  if (chrome && !operationalOnly) {
     assertBrowser(await runChrome(chrome, baseURL + '/'), /Sign in to your instance/);
     assertBrowser(await runChrome(chrome, baseURL + '/authenticated/'), /Fleet health at a glance/);
     assertBrowser(await runChrome(chrome, baseURL + '/authenticated/?route=Devices'), /3 agents · 2 online/);

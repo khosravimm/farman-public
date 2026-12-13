@@ -60,7 +60,7 @@ server (`11-mcp`).
 | `list_devices` | `devices.view` | read | List agents (id, hostname, os, arch, status, site_id, group_id, role, logged_in_user). `logged_in_user` is the account name of whoever is logged in on the device — personal data that a hosted model provider receives with the tool result (as it does the `last_logged_in_user` of `inventory_report` hardware rows); use a local model to keep it in house |
 | `list_org` | `clients.view` | read | Companies, their sites and departments, with ids — scope-filtered |
 | `get_inventory` | `devices.view` | read | Latest inventory for a device |
-| `get_job_status` | `jobs.view` | read | Status + result of a job |
+| `get_job_status` | `jobs.view` | read | Status + sanitized stored result, coverage and optional snapshot-checked paging |
 | `fleet_summary` | `devices.view` (+ `jobs.view` for recent jobs) | read | Aggregate counts + recent jobs when allowed |
 | `inventory_report` | `reports.view` | read | Fleet inventory (software/hardware/machines) by client/site/department, scope-filtered. Defaults to `mode: summary` — counts grouped in the database (`group_by`, `match`); `mode: rows` reads records, capped at 1000 — see [15-reports](15-reports.md) |
 | `export_inventory` | `reports.view` | read | The complete inventory report as a CSV **download link** for the operator; same `report_type` and scope as `inventory_report`. The rows never pass through the model |
@@ -288,3 +288,23 @@ CSV contains what the model wrote, and the link contains what the database holds
 3. Keep mutating tools gated behind approval. For new high-level actions
    (e.g. `install_printer`), have the tool generate a job rather than act
    directly — same approval path.
+
+
+### Paging a long job result
+
+Use `get_job_status` with the job ID, then follow each stream's
+`output_pages.stdout.next_offset` / `output_pages.stderr.next_offset`.
+Offsets count sanitized UTF-8 bytes, not raw process bytes. Pass the
+`output_pages.output_snapshot_id` as `output_snapshot_id` on subsequent
+calls. If the stored sanitized output changed, restart both offsets at zero
+without the old token; do not execute the job again just to recover output.
+The token is a consistency check, not an archived snapshot or a grant.
+Existing clients may omit it. Device/group page policy still applies.
+
+`output_coverage` reports whether a terminal status was observed, whether
+the sanitizer omitted data, and whether a legacy capture-truncation marker
+was detected. A marker is indicative only; its absence does not prove
+complete capture. No more pages means only that the currently available
+sanitized stored representation has been read. Agent capture limits and
+sanitization budgets remain; omitted data cannot be recovered through this
+tool. Empty outputs carry the same coverage metadata.

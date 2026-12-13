@@ -100,12 +100,12 @@ func MinAgentVersionFor(shell string) string {
 // string, so treating "unknown" as new enough would let exactly the endpoints
 // whose state is least trustworthy past a gate that exists to protect them.
 func AgentVersionAtLeast(reported, minimum string) bool {
-	// Farman's .3, .4 and reviewed .5 release builds are based on OpenRMM
+	// Farman's exact .3, .4, .5 and .6 builds are based on OpenRMM
 	// v0.13.2 plus identity/workspace overlays. Its release label is not
 	// evidence of upstream 0.13.3 capabilities. Map only these exact builds;
 	// unknown suffixes continue to fail closed. Authorization is separate.
 	switch strings.TrimSpace(reported) {
-	case "0.13.3-farman.3", "0.13.3-farman.4", "0.13.3-farman.5":
+	case "0.13.3-farman.3", "0.13.3-farman.4", "0.13.3-farman.5", "0.13.3-farman.6":
 		reported = "0.13.2"
 	}
 	got, ok := parseVersion(reported)
@@ -444,3 +444,8 @@ type ChatMessage struct {
 	Name       string          `json:"name,omitempty"`
 	CreatedAt  time.Time       `json:"created_at"`
 }
+
+// FarmanPagedQueryAgentVersion is reserved for the new paging candidate.
+// Older signed releases cannot interpret the added query parameters.
+const FarmanPagedQueryAgentVersion = "0.13.3-farman.6"
+func SupportsFarmanPagedQueries(version string) bool { return version==FarmanPagedQueryAgentVersion }

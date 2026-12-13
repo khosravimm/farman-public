@@ -13,7 +13,7 @@ const read = (name) => readFile(path.join(root, name), 'utf8');
 // its policy rather than the devices it reaches.
 test('the device drawer has Checks and Tasks tabs next to Jobs, each behind its permission', async () => {
   const source = await read('src/screens-devices.jsx');
-  const tabs = source.match(/<Tabs className="px-5" value=\{tab\} onChange=\{setTab\} tabs=\{\[(.*)\]\} \/>/);
+  const tabs = source.match(/<Tabs className="px-5" value=\{tab\} onChange=\{changeDeviceTab\} tabs=\{\[(.*)\]\} \/>/);
   assert.ok(tabs, 'the device drawer tab list moved; update this test');
   const order = [...tabs[1].matchAll(/value: '([a-z]+)'/g)].map((m) => m[1]);
   assert.deepEqual(order.slice(0, 4), ['inventory', 'jobs', 'checks', 'tasks'], 'Checks and Tasks follow Jobs');

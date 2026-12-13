@@ -977,7 +977,7 @@ function ClientsScreen() {
         <div className="space-y-3">
           <div className="relative">
             <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('clients.search')} className="pl-9 h-9" />
+            <Input value={q} onChange={(e) => {if(window.farmanOperationalLeaveAllowed?.()!==false)setQ(e.target.value);}} placeholder={t('clients.search')} className="pl-9 h-9" />
           </div>
           {visibleClients.map((c) => <ClientNode key={c.id} client={c} sites={sitesFor(c)} groups={groups} devices={devices} sel={sel} setSel={setSel} selDept={selDept} setSelDept={setSelDept} siteCount={siteCount} clientCount={clientCount} />)}
           {visibleClients.length === 0 && <Card><EmptyState icon="building" title={ql ? t('clients.noMatches') : t('clients.none')} /></Card>}
@@ -1026,7 +1026,7 @@ function ClientNode({ client, sites, groups, devices, sel, setSel, selDept, setS
             const siteDepts = (groups || []).filter((g) => g.site_id === s.id);
             return (
               <div key={s.id} className="border-b border-line/60 last:border-0">
-                <button onClick={() => { setSel(s.id); setSelDept && setSelDept(null); }} className={cx('w-full flex items-center gap-2.5 pl-10 pr-3.5 py-2.5 transition text-left', sel === s.id && !selDept ? 'bg-brandsoft' : 'hover:bg-elevated/40')}>
+                <button onClick={() => { if(sel===s.id&&!selDept)return; if(window.farmanOperationalLeaveAllowed?.()===false)return; setSel(s.id); setSelDept && setSelDept(null); }} className={cx('w-full flex items-center gap-2.5 pl-10 pr-3.5 py-2.5 transition text-left', sel === s.id && !selDept ? 'bg-brandsoft' : 'hover:bg-elevated/40')}>
                   <Icon name="pin" size={13} className={sel === s.id && !selDept ? 'text-brandhi' : 'text-faint'} />
                   <span className={cx('flex-1 text-[12.5px]', sel === s.id && !selDept ? 'text-ink font-medium' : 'text-muted')}>{s.name}</span>
                   <span className="text-[11px] text-faint tabular">{siteCount(s.id)}</span>
@@ -1034,7 +1034,7 @@ function ClientNode({ client, sites, groups, devices, sel, setSel, selDept, setS
                 {siteDepts.map((g) => {
                   const active = sel === s.id && selDept === g.id;
                   return (
-                    <button key={g.id} onClick={() => { setSel(s.id); setSelDept && setSelDept(g.id); }} className={cx('w-full flex items-center gap-2 pl-[3.4rem] pr-3.5 py-1.5 transition text-left', active ? 'bg-brandsoft' : 'hover:bg-elevated/30')}>
+                    <button key={g.id} onClick={() => { if(sel===s.id&&selDept===g.id)return; if(window.farmanOperationalLeaveAllowed?.()===false)return; setSel(s.id); setSelDept && setSelDept(g.id); }} className={cx('w-full flex items-center gap-2 pl-[3.4rem] pr-3.5 py-1.5 transition text-left', active ? 'bg-brandsoft' : 'hover:bg-elevated/30')}>
                       <Icon name="building" size={11} className={active ? 'text-brandhi' : 'text-faint/70'} />
                       <span className={cx('flex-1 text-[11.5px] truncate', active ? 'text-ink font-medium' : 'text-faint')}>{g.name}</span>
                       <span className="text-[10.5px] text-faint/70 tabular">{(devices || []).filter((d) => d.group_id === g.id).length}</span>
@@ -1204,6 +1204,9 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   const [enrollDays, setEnrollDays] = useState('30');
   const [enrollMinted, setEnrollMinted] = useState(null); // the minted token's record: its bounds
   const [selected, setSelected] = useState(null); // device id -> open the full detail drawer (same as the Devices tab)
+  const [limitsGroup,setLimitsGroup]=useState(null);
+  const operationalConfigQ=useQuery(['config'],()=>api.getConfig(),{});
+  useEffect(()=>{setLimitsGroup(null)},[site.id,focusDept,query]);
   useEffect(() => { setRenaming(false); setRename(site.name); setCreatingDept(false); setNewDept(''); setRenamingDept(null); setEnrollDept(''); }, [site.id]);
   // Clear a generated enrollment command when the selected site/department changes.
   useEffect(() => { setEnrollToken(null); setEnrollMinted(null); }, [site.id, focusDept]);
@@ -1362,6 +1365,10 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
                       {can('clients.manage') && renamingDept?.id !== g.id && <button onClick={() => setRenamingDept({ id: g.id, name: g.name, value: g.name })} title={t('site.renameNamed', { name: g.name })} className="text-faint hover:text-ink p-0.5"><Icon name="edit" size={12} /></button>}
                       {can('clients.manage') && <button onClick={() => setConfirmDelDept(g)} title={t('site.deleteDept')} className="text-faint hover:text-bad p-0.5"><Icon name="trash" size={12} /></button>}
                     </div>
+                    {can('settings.manage') && operationalConfigQ.data?.farman_operational_manage && <>
+                      <Button size="sm" variant="secondary" onClick={()=>{if(window.farmanOperationalLeaveAllowed?.()!==false)setLimitsGroup(cur=>cur===g.id?null:g.id);}}>{t('cfg.farmanLimits')}</Button>
+                      {limitsGroup===g.id && <FarmanOperationalPanel key={g.id} fixedKind="group" fixedId={g.id} targetName={g.name} />}
+                    </>}
                     {items.length ? items.map(renderDevice) : <div className="text-[12px] text-faint px-0.5 py-1">{t('site.noDevicesDept')}</div>}
                   </div>
                 );
@@ -1750,7 +1757,7 @@ function SettingsScreen() {
   return (
     <Page>
       <PageHeader title={t('title.settings')} subtitle={t('settings.subtitle')} />
-      <Tabs className="mb-5" value={tab} onChange={setTab} tabs={tabs} />
+      <Tabs className="mb-5" value={tab} onChange={next=>{if(next!==tab&&(tab!=='config'||window.farmanOperationalLeaveAllowed?.()!==false))setTab(next);}} tabs={tabs} />
       <ErrorBoundary key={tab}>
       {tab === 'users' && <><LanguagePicker /><ChangePasswordCard /><TwoFactorCard /><NotificationsCard />{can('users.manage') && <UsersPanel canAdmin />}</>}
       {tab === 'roles' && can('roles.manage') && <RolesPanel />}
@@ -2801,6 +2808,7 @@ function ConfigPanel() {
         <div className="flex items-center gap-2 mb-3"><div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="devices" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.devices')}</div></div>
         <Field label={t('cfg.macosName')} hint={t('cfg.macosNameHint')}><Select value={form.macos_name} disabled={!can('settings.manage')} onChange={(e) => set('macos_name', e.target.value)}><option value="hostname">{t('cfg.macosNameHostname')}</option><option value="computer_name">{t('cfg.macosNameComputer')}</option></Select></Field>
       </Card>}
+      {c.farman_operational_manage && can('settings.manage') && <FarmanOperationalPanel />}
       <RemoteProviderSettings form={form} onChange={set} remote={c.remote} canManage={can('settings.manage')} />
       <Card className="p-4 md:col-span-2">
         <div className="flex items-center gap-2 mb-3"><div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="shield" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.server')}</div></div>
@@ -2813,6 +2821,115 @@ function ConfigPanel() {
     </div>
   );
 }
+
+// Protect pending edits from reload, tab close and explicit console navigation.
+function farmanProtectOperationalDraft(target, busy=false) {
+  const unload=event=>{event.preventDefault();event.returnValue='';};
+  const leave=event=>event.preventDefault();
+  target.addEventListener('beforeunload',unload);
+  target.addEventListener('farman:operational-leave',leave);
+  if(busy)target.addEventListener('farman:operational-saving',leave);
+  return ()=>{
+    target.removeEventListener('beforeunload',unload);
+    target.removeEventListener('farman:operational-leave',leave);
+    if(busy)target.removeEventListener('farman:operational-saving',leave);
+  };
+}
+function farmanOperationalLeaveAllowed(target, message) {
+  if(!target.dispatchEvent(new Event('farman:operational-saving',{cancelable:true})))return false;
+  return target.dispatchEvent(new Event('farman:operational-leave',{cancelable:true})) || target.confirm(message);
+}
+if(typeof window!=='undefined')window.farmanOperationalLeaveAllowed=()=>farmanOperationalLeaveAllowed(window,t('cfg.farmanPending')+' — '+t('cfg.farmanDiscard')+'?');
+
+// Operational settings have their own save action and do not rewrite provider
+// credentials or other configuration. Zero is the explicit unlimited choice.
+function FarmanOperationalPanel({ fixedKind, fixedId, targetName } = {}) {
+  const toast=useToast();
+  const [kind,setKind]=useState(fixedKind || 'device');
+  const [id,setId]=useState(fixedId || '');
+  const [targets,setTargets]=useState([]);
+  const [search,setSearch]=useState('');
+  const [policy,setPolicy]=useState(null);
+  const [values,setValues]=useState({});
+  const [busy,setBusy]=useState(false);
+  const [loading,setLoading]=useState(false);
+  const [listLoading,setListLoading]=useState(false);
+  const [listError,setListError]=useState('');
+  const [listAttempt,setListAttempt]=useState(0);
+  const [policyAttempt,setPolicyAttempt]=useState(0);
+  const [error,setError]=useState('');
+  const fields=[
+    ['autonomous_timeout_cap_seconds','cfg.farmanDuration',86400],
+    ['result_wait_seconds','cfg.farmanWait',86400],
+    ['output_page_bytes','cfg.farmanOutput',2097152],
+  ];
+  const baseline=p=>Object.fromEntries(Object.entries(p.override||p.effective.limits).map(([k,v])=>[k,String(v)]));
+  const accept=p=>{setPolicy(p);setValues(baseline(p));};
+  useEffect(()=>{
+    if(fixedId)return;
+    let active=true;setTargets([]);setListError('');setId('');setPolicy(null);setSearch('');setListLoading(true);
+    (kind==='device'?api.listDevices():api.listGroups()).then(response=>{
+      const rows=kind==='device'?response.devices:response.groups;
+      if(active)setTargets(Array.isArray(rows)?rows:[]);
+    }).catch(e=>{if(active)setListError(e.message)}).finally(()=>{if(active)setListLoading(false)});
+    return()=>{active=false};
+  },[kind,fixedId,listAttempt]);
+  useEffect(()=>{
+    let active=true;setPolicy(null);setError('');setLoading(!!id);
+    if(id)api.getFarmanOperational(kind,id).then(p=>{if(active)accept(p)}).catch(e=>{if(active)setError(e.message)}).finally(()=>{if(active)setLoading(false)});
+    return()=>{active=false};
+  },[kind,id,policyAttempt]);
+  const dirty=!!policy&&fields.some(([key])=>values[key]!==baseline(policy)[key]);
+  useEffect(()=>{
+    if(!dirty&&!busy)return;
+    return farmanProtectOperationalDraft(window,busy);
+  },[dirty,busy]);
+  const fieldValid=(key,max)=>/^[0-9]+$/.test(values[key]||'')&&Number(values[key])<=max;
+  const valid=!!policy&&fields.every(([key,,max])=>fieldValid(key,max));
+  const filtered=targets.filter(x=>x.id===id||[x.hostname,x.name,x.id].some(v=>String(v||'').toLowerCase().includes(search.trim().toLowerCase())));
+  const save=async(inherit)=>{
+    if(!id||!policy||(!inherit&&!valid)||busy)return;
+    setBusy(true);setError('');
+    try{
+      const p=inherit?await api.inheritFarmanOperational(kind,id):await api.updateFarmanOperational(kind,id,Object.fromEntries(fields.map(([key])=>[key,Number(values[key])])));
+      accept(p);toast.success(t('cfg.saved'),t('cfg.farmanSaved'));
+    }catch(e){setError(e.message);toast.error(t('cfg.saveFailed'),e.message)}
+    finally{setBusy(false)}
+  };
+  return <Card className="p-4 space-y-3">
+    <div className="text-[13px] font-semibold text-ink">{t('cfg.farmanLimits')}</div>
+    <div className="text-[12px] text-muted">{t('cfg.farmanScopedHint')}</div>
+    {fixedId ? <p className="text-sm text-ink font-medium">{targetName || fixedId}</p> : <>
+      <Field label={t('cfg.farmanTargetType')}><Select value={kind} disabled={busy||dirty} onChange={e=>{setId('');setPolicy(null);setKind(e.target.value)}}><option value="device">{t('cfg.farmanDevice')}</option><option value="group">{t('cfg.farmanGroup')}</option></Select></Field>
+      <Input aria-label={t('action.search')} placeholder={t('ui.search')} value={search} disabled={busy||dirty} onChange={e=>setSearch(e.target.value)}/>
+      <Field label={t('cfg.farmanTarget')}><Select value={id} disabled={busy||dirty||listLoading} onChange={e=>{setPolicy(null);setId(e.target.value)}}><option value="">{t('cfg.farmanChoose')}</option>{filtered.map(x=><option key={x.id} value={x.id}>{x.hostname||x.name||x.id} ({x.id.slice(0,8)})</option>)}</Select></Field>
+      {listError&&<div><p role="alert" className="text-bad text-sm">{listError}</p><Button type="button" variant="secondary" disabled={listLoading||busy||dirty} onClick={()=>setListAttempt(n=>n+1)}>{t('action.retry')}</Button></div>}
+      {!listLoading&&!listError&&!filtered.length&&<p className="text-sm text-muted">{t('ui.noMatches')}</p>}
+    </>}
+    {(loading||listLoading)&&<p role="status" className="text-sm text-muted">{t('state.loading')}</p>}
+    {error&&<div><p role="alert" className="text-bad text-sm">{error}</p>{!policy&&id&&<Button type="button" variant="secondary" disabled={loading||busy} onClick={()=>setPolicyAttempt(n=>n+1)}>{t('action.retry')}</Button>}</div>}
+    {policy&&<>
+      <p className="text-sm text-muted">{t('cfg.farmanEffectiveSource')}: {t('cfg.farmanSource.'+policy.effective.source)}{policy.effective.source_id&&<span className="block mono text-xs break-all">{policy.effective.source_id}</span>}</p>
+      <p role="status" className="text-sm text-muted">{dirty?t('cfg.farmanPending'):policy.override?t('common.saved'):t('cfg.farmanInherited')}</p>
+      {policy.impact&&<p className="text-sm text-muted">{t('cfg.farmanImpact',{total:policy.impact.total_devices,inheriting:policy.impact.inheriting_devices,overrides:policy.impact.device_overrides})}</p>}
+      {fields.map(([key,label,max])=><div key={key} className="flex flex-wrap items-end gap-2">
+        <Field label={t(label)} className="flex-1 min-w-[150px]">
+          <Input aria-label={t(label)} aria-invalid={!fieldValid(key,max)} type="number" min={0} max={max} step={1} disabled={busy} value={values[key]??''} onChange={e=>setValues(v=>({...v,[key]:e.target.value}))}/>
+          {!fieldValid(key,max)&&<span role="alert" className="text-bad text-xs">{t('cfg.farmanInvalid',{max})}</span>}
+        </Field>
+        <Button type="button" aria-label={t(label)+': '+t('cfg.farmanUnlimited')} aria-pressed={values[key]==='0'} variant={values[key]==='0'?'primary':'secondary'} disabled={busy} onClick={()=>setValues(v=>({...v,[key]:'0'}))}>{t('cfg.farmanUnlimited')}</Button>
+      </div>)}
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="primary" icon="check" disabled={!valid||busy||(!dirty&&!!policy.override)} loading={busy} onClick={()=>save(false)}>{t(policy.override?'cfg.save':'cfg.farmanSetOverride')}</Button>
+        <Button type="button" variant="secondary" disabled={!policy.override||busy||dirty} onClick={()=>save(true)}>{t('cfg.farmanInherit')}</Button>
+        {dirty&&<Button type="button" variant="secondary" disabled={busy} onClick={()=>setValues(baseline(policy))}>{t('cfg.farmanDiscard')}</Button>}
+      </div>
+    </>}
+  </Card>;
+}
+
+// Source is also evaluated by the existing isolated settings test harness.
+if (typeof window !== 'undefined') window.FarmanOperationalPanel = FarmanOperationalPanel;
 
 // SMTPPanel configures the alert mail transport. Separate from the Configuration
 // tab because it carries its own save and a test send: proving delivery works is

@@ -178,6 +178,6 @@ test('device hostname is a native accessible button and opens the exact device o
   assert.equal(stopped, 1, 'hostname click must not bubble to the row');
   assert.deepEqual(opened, ['dev-1']);
   const screen = between('function DevicesScreen(', 'function DeviceL4GrantStatus(');
-  assert.match(screen, /<DeviceNameButton device=\{d\} onOpen=\{setSelected\} \/>/);
-  assert.match(screen, /data-agent-id=\{d\.id\} onClick=\{\(\) => setSelected\(d\.id\)\}/);
+  assert.match(screen, /<DeviceNameButton device=\{d\} onOpen=\{openDevice\} \/>/);
+  assert.match(screen, /data-agent-id=\{d\.id\} onClick=\{\(\) => openDevice\(d\.id\)\}/);
 });

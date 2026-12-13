@@ -176,6 +176,11 @@ type Config struct {
 	// door before authentication. Default 600, like RMM_API_RATE_LIMIT.
 	MCPIPRateLimit int
 
+	// Nil preserves legacy defaults; explicit zero removes the operational policy cap.
+	FarmanAutonomousTimeoutSec *int
+	FarmanResultWaitSec *int
+	FarmanOutputPageBytes *int
+
 	// MetricsToken guards the Prometheus /metrics endpoint. When empty (default)
 	// the endpoint is disabled; when set, scrapers must send it as a bearer token.
 	MetricsToken string
@@ -403,6 +408,15 @@ func Load() (*Config, error) {
 		OIDCDefaultRole:   env("RMM_OIDC_DEFAULT_ROLE", "readonly"),
 		OIDCButtonLabel:   env("RMM_OIDC_BUTTON_LABEL", "Single sign-on"),
 		OIDCShowButton:    os.Getenv("RMM_OIDC_SHOW_BUTTON") != "false",
+	}
+	for _, option := range []struct{ key string; max int; dst **int }{
+		{"FARMAN_AUTONOMOUS_TIMEOUT_CAP_SECONDS", 86400, &c.FarmanAutonomousTimeoutSec},
+		{"FARMAN_RESULT_WAIT_SECONDS", 86400, &c.FarmanResultWaitSec},
+		{"FARMAN_OUTPUT_PAGE_BYTES", 2 << 20, &c.FarmanOutputPageBytes},
+	} {
+		v, err := parseFarmanOperationalOption(os.Getenv(option.key), option.max)
+		if err != nil { return nil, fmt.Errorf("%s: %w", option.key, err) }
+		*option.dst = v
 	}
 	keys, err := parseUpdatePublicKeys(os.Getenv("RMM_UPDATE_PUBLIC_KEY"))
 	if err != nil {
