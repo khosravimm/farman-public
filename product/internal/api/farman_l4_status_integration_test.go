@@ -39,7 +39,7 @@ func TestFarmanL4GrantStatusAPI(t *testing.T) {
 	agent, err := st.CreateAgent(ctx, "l4-status-"+uuid.NewString(), "linux", "amd64", "0.13.3", "tok-"+uuid.NewString(), &site.ID, nil)
 	must(err)
 	h := hub.New()
-	cfg := &config.Config{APIRateLimit: 100000, SettingsEncryptionKey: "synthetic-l4-status"}
+	cfg := &config.Config{APIRateLimit: 100000, SettingsEncryptionKey: "synthetic-l4-status", AdminToken: "synthetic-static-admin-token"}
 	js := jobs.New(st,h).WithSettings(cfg)
 	chat := ai.NewEngine(ai.NewClient("","",""),st,nil,nil,cfg)
 	handler := New(cfg,st,h,js,remote.NewManager(st,h,"","","",false,false),remote.NewRelay(),chat,nil,nil).Router()
@@ -137,7 +137,7 @@ func TestFarmanL4GrantStatusAPI(t *testing.T) {
     }
     request:=issueBody(recipient.ID,30)
     issue("",request,401);issue(viewer,request,403);issue(scoped,request,403);issue(owner,request,403)
-    issue(adminToken,issueBody(nativeAdmin.ID,30),403)
+    issue(cfg.AdminToken,issueBody(nativeAdmin.ID,30),403)
     issue(adminToken,issueBody(recipient.ID,1441),400)
     issue(adminToken,`{"user_id":"`+recipient.ID+`","ttl_minutes":30,"operation":"released_routine"}`,400)
     envSet(owner,`{"environment":"restricted"}`,200)
@@ -159,6 +159,14 @@ func TestFarmanL4GrantStatusAPI(t *testing.T) {
     toggle(adminToken,`{"l4_enabled":false}`,200)
     issue(adminToken,request,409)
     toggle(adminToken,`{"l4_enabled":true}`,200)
+    ownIssued:=issue(adminToken,issueBody(nativeAdmin.ID,30),201)
+    var ownGrant struct{ ID string `json:"id"`; Operations map[string]bool `json:"operations"` }
+    must(json.Unmarshal(ownIssued.Body.Bytes(),&ownGrant))
+    if ownGrant.ID==""||len(ownGrant.Operations)!=1||!ownGrant.Operations["observe_identity"]{t.Fatal(ownIssued.Body.String())}
+    res=call(adminToken,path+"?principal=mcp:"+nativeAdmin.ID,200)
+    if !strings.Contains(res.Body.String(),ownGrant.ID){t.Fatal(res.Body.String())}
+    revoke(adminToken,ownGrant.ID,`{"principal":"mcp:`+nativeAdmin.ID+`","environment":"lab"}`,200)
+    // The same native administrator can still explicitly delegate to another user.
     issued:=issue(adminToken,request,201)
     var grant struct{ ID string `json:"id"`; Operations map[string]bool `json:"operations"` }
     must(json.Unmarshal(issued.Body.Bytes(),&grant))
@@ -167,6 +175,26 @@ func TestFarmanL4GrantStatusAPI(t *testing.T) {
     res=call(adminToken,path+"?principal=mcp:"+recipient.ID,200)
     if !strings.Contains(res.Body.String(),grant.ID){t.Fatal(res.Body.String())}
     revoke(adminToken,grant.ID,`{"principal":"mcp:`+recipient.ID+`","environment":"lab"}`,200)
+    // Owner delegation to the same account is limited to an exact reviewed routine.
+    sc,err:=st.CreateScript(ctx,&models.Script{Name:"owner-delegation-fixture",Shell:models.ShellPowerShell,Body:"Get-Date"});must(err)
+    routineBody,err:=json.Marshal(map[string]any{"user_id":nativeAdmin.ID,"script_id":sc.ID,"ttl_minutes":30});must(err)
+    routineIssue:=func(token string,want int)*httptest.ResponseRecorder{
+        t.Helper()
+        req:=httptest.NewRequest(http.MethodPost,path+"/routine",strings.NewReader(string(routineBody)))
+        req.RemoteAddr="198.51.100.5:1234";req.Header.Set("Content-Type","application/json")
+        if token!=""{req.Header.Set("Authorization","Bearer "+token)}
+        rr:=httptest.NewRecorder();handler.ServeHTTP(rr,req)
+        if rr.Code!=want{t.Fatalf("routine issue: %d want %d: %s",rr.Code,want,rr.Body.String())};return rr
+    }
+    routineIssue("",401);routineIssue(cfg.AdminToken,403);routineIssue(viewer,403)
+    routineIssue(adminToken,409)
+    must(st.SetScriptAIRelease(ctx,sc.ID,nativeAdmin.ID,models.ScriptContentHash(sc.Shell,sc.Body,nil),sc.UpdatedAt))
+    rr:=routineIssue(adminToken,201)
+    var rg struct{ ID string `json:"id"`; ScriptID string `json:"script_id"`; Operations map[string]bool `json:"operations"` }
+    must(json.Unmarshal(rr.Body.Bytes(),&rg))
+    if rg.ID==""||rg.ScriptID!=sc.ID||len(rg.Operations)!=1||!rg.Operations["released_routine"]{t.Fatal(rr.Body.String())}
+    routineIssue(adminToken,409)
+    revoke(adminToken,rg.ID,`{"principal":"mcp:`+nativeAdmin.ID+`","environment":"lab"}`,200)
 
 	// Fixtures are inserted directly in this disposable schema; no grant
 	// issuance API is used by this acceptance test.

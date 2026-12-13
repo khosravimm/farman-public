@@ -17,6 +17,8 @@ func (s *Server) issueFarmanL4IdentityGrant(w http.ResponseWriter,r *http.Reques
     actor:=actorOf(r)
     // Only the native administrator role with an authenticated user session.
     // Static admin credentials, API credentials, MCP and scoped admins cannot issue.
+    // The native human session may delegate to mcp:<same user UUID>.
+    // Session and MCP principals are distinct; equality of account IDs is not self-authorization.
     if _,err:=uuid.Parse(actor);err!=nil||s.scopeUserID(r)!=""||roleOf(r)!=models.RoleAdmin {
         writeErr(w,http.StatusForbidden,"native administrator session required");return
     }
@@ -30,7 +32,6 @@ func (s *Server) issueFarmanL4IdentityGrant(w http.ResponseWriter,r *http.Reques
     if dec.Decode(&extra)!=io.EOF||err!=nil||uid.String()!=in.UserID||in.TTLMinutes<1||in.TTLMinutes>1440{
         writeErr(w,http.StatusBadRequest,"invalid identity grant");return
     }
-    if uid.String()==actor{writeErr(w,http.StatusForbidden,"self grant denied");return}
     ctx,cancel:=context.WithTimeout(r.Context(),20*time.Second);defer cancel()
     grant,err:=s.store.IssueL4IdentityGrant(ctx,id,in.UserID,actor,in.TTLMinutes)
     if err!=nil{writeErr(w,httpStatusFor(err),"identity grant issuance failed");return}
@@ -53,7 +54,6 @@ func (s *Server) issueFarmanL4RoutineGrant(w http.ResponseWriter,r *http.Request
     if dec.Decode(&extra)!=io.EOF||e1!=nil||e2!=nil||uid.String()!=in.UserID||sid.String()!=in.ScriptID||in.TTLMinutes<1||in.TTLMinutes>1440 {
         writeErr(w,http.StatusBadRequest,"invalid routine grant");return
     }
-    if uid.String()==actor{writeErr(w,http.StatusForbidden,"self grant denied");return}
     ctx,cancel:=context.WithTimeout(r.Context(),20*time.Second);defer cancel()
     grant,err:=s.store.IssueL4ReleasedRoutineGrant(ctx,id,in.UserID,in.ScriptID,actor,in.TTLMinutes)
     if err!=nil{writeErr(w,httpStatusFor(err),"routine grant issuance failed");return}

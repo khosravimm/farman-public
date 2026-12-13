@@ -12,11 +12,11 @@ import (
 // IssueL4IdentityGrant records only the existing read-only identity operation.
 // It cannot grant native permissions, execute a job, or bind a routine.
 // The caller must already have authenticated a native human administrator.
+// That session may delegate to the MCP principal of the same account.
 func (s *Store) IssueL4IdentityGrant(ctx context.Context, deviceID, userID, actor string, ttlMinutes int) (L4GrantStatus,error) {
     uid,err:=uuid.Parse(userID)
     if err!=nil||uid.String()!=userID{return L4GrantStatus{},fmt.Errorf("invalid recipient")}
-    aid,err:=uuid.Parse(actor)
-    if err!=nil||aid==uid{return L4GrantStatus{},fmt.Errorf("independent administrator required")}
+    if _,err:=uuid.Parse(actor);err!=nil{return L4GrantStatus{},fmt.Errorf("native administrator required")}
     if ttlMinutes<1||ttlMinutes>1440{return L4GrantStatus{},fmt.Errorf("invalid lifetime")}
     principal:="mcp:"+userID
     var out L4GrantStatus
