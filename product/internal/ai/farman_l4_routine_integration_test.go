@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/p1ngu/rmm/internal/jobs"
 	"github.com/p1ngu/rmm/internal/models"
 	"github.com/p1ngu/rmm/internal/protocol"
@@ -22,7 +21,8 @@ func TestFarmanGrantBoundReleasedRoutine(t *testing.T) {
 	must:=func(err error){t.Helper();if err!=nil{t.Fatal(err)}}
 	user,err:=st.CreateUserWithScopes(ctx,"routine-recipient","hash",models.RoleTech,nil);must(err)
 	other,err:=st.CreateUserWithScopes(ctx,"other-recipient","hash",models.RoleTech,nil);must(err)
-	owner:=uuid.NewString()
+	admin,err:=st.CreateUserWithScopes(ctx,"native-owner","hash",models.RoleAdmin,nil);must(err)
+	owner:=admin.ID
 	a,err:=st.CreateAgent(ctx,"routine-fixture","windows","amd64","0.13.3","token",nil,nil);must(err)
 	must(st.SetAgentStatus(ctx,a.ID,models.AgentOnline))
 	_,err=st.SetL4Environment(ctx,a.ID,"lab",owner);must(err)
@@ -31,6 +31,11 @@ func TestFarmanGrantBoundReleasedRoutine(t *testing.T) {
 	must(st.SetScriptAIRelease(ctx,sc.ID,owner,models.ScriptContentHash(sc.Shell,sc.Body,nil),sc.UpdatedAt))
 	if _,err=st.IssueL4ReleasedRoutineGrant(ctx,a.ID,user.ID,sc.ID,owner,30);err==nil{t.Fatal("disabled grant")}
 	_,err=st.SetL4Enabled(ctx,a.ID,true,owner);must(err)
+	if _,err=st.IssueL4ReleasedRoutineGrant(ctx,a.ID,owner,sc.ID,"mcp:"+owner,30);err==nil{t.Fatal("MCP issuer accepted")}
+	own,err:=st.IssueL4ReleasedRoutineGrant(ctx,a.ID,owner,sc.ID,owner,30);must(err)
+	if own.ScriptID!=sc.ID||!own.Operations["released_routine"]{t.Fatal(own)}
+	ownScope:=store.L4GrantScope{Principal:"mcp:"+owner,DeviceID:a.ID,Environment:"lab"}
+	if ok,err:=st.RevokeL4GrantAudited(ctx,own.ID,ownScope,owner);err!=nil||!ok{t.Fatal(ok,err)}
 	g,err:=st.IssueL4ReleasedRoutineGrant(ctx,a.ID,user.ID,sc.ID,owner,30);must(err)
 	if g.ScriptID!=sc.ID || !g.Operations["released_routine"]{t.Fatal(g)}
 	stub:=&agentStub{reply:func(msg protocol.JobMsg)protocol.JobResultMsg{return protocol.JobResultMsg{Success:true,ExitCode:0,Stdout:"fixture-ok"}}}

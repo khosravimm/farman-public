@@ -16,13 +16,17 @@ func TestFarmanL4IdentityGrantIssuance(t *testing.T) {
     st:=newIsolatedStore(t,"l4_identity_issue",url)
     agent,err:=st.CreateAgent(ctx,"issue-fixture","linux","amd64","test","token",nil,nil);if err!=nil{t.Fatal(err)}
     recipient,err:=st.CreateUserWithScopes(ctx,"recipient","hash",models.RoleTech,nil);if err!=nil{t.Fatal(err)}
-    owner:=uuid.NewString()
+    admin,err:=st.CreateUserWithScopes(ctx,"native-admin","hash",models.RoleAdmin,nil);if err!=nil{t.Fatal(err)}
+    owner:=admin.ID
     issue:=func(who string,ttl int)(L4GrantStatus,error){return st.IssueL4IdentityGrant(ctx,agent.ID,who,owner,ttl)}
     if _,err=issue(recipient.ID,30);err==nil{t.Fatal("restricted device accepted")}
     if _,err=st.SetL4Environment(ctx,agent.ID,"lab",owner);err!=nil{t.Fatal(err)}
     if _,err=issue(recipient.ID,30);err==nil{t.Fatal("disabled L4 device accepted")}
     if _,err=st.SetL4Enabled(ctx,agent.ID,true,owner);err!=nil{t.Fatal(err)}
-    if _,err=issue(owner,30);err==nil{t.Fatal("self grant accepted")}
+    if _,err=st.IssueL4IdentityGrant(ctx,agent.ID,owner,"mcp:"+owner,30);err==nil{t.Fatal("MCP principal accepted as issuer")}
+    own,err:=issue(owner,30);if err!=nil||own.Status!="active"||!own.Operations["observe_identity"]{t.Fatalf("native admin to its MCP principal: %+v %v",own,err)}
+    ownScope:=L4GrantScope{Principal:"mcp:"+owner,DeviceID:agent.ID,Environment:"lab"}
+    if ok,err:=st.RevokeL4GrantAudited(ctx,own.ID,ownScope,owner);err!=nil||!ok{t.Fatal(ok,err)}
     if _,err=issue(uuid.NewString(),30);err==nil{t.Fatal("unknown user accepted")}
     if _,err=issue(recipient.ID,1441);err==nil{t.Fatal("invalid ttl accepted")}
     g,err:=issue(recipient.ID,30);if err!=nil{t.Fatal(err)}

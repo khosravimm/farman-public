@@ -13,11 +13,12 @@ import (
 // IssueL4ReleasedRoutineGrant records the exact, already reviewed release.
 // Native permissions remain independent. No content or parameters are supplied
 // by the issuer, and secret-bearing variable bindings are not admitted.
+// The native human administrator may delegate this exact release to the MCP
+// principal of the same account. MCP itself cannot issue grants.
 func (s *Store) IssueL4ReleasedRoutineGrant(ctx context.Context,deviceID,userID,scriptID,actor string,ttlMinutes int)(L4GrantStatus,error) {
 	uid,err:=uuid.Parse(userID)
 	if err!=nil||uid.String()!=userID{return L4GrantStatus{},fmt.Errorf("invalid recipient")}
-	aid,err:=uuid.Parse(actor)
-	if err!=nil||aid==uid{return L4GrantStatus{},fmt.Errorf("independent administrator required")}
+	if _,err:=uuid.Parse(actor);err!=nil{return L4GrantStatus{},fmt.Errorf("native administrator required")}
 	sid,err:=uuid.Parse(scriptID)
 	if err!=nil||sid.String()!=scriptID||ttlMinutes<1||ttlMinutes>1440{return L4GrantStatus{},fmt.Errorf("invalid routine or lifetime")}
 	principal:="mcp:"+userID
