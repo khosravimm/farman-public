@@ -37,6 +37,38 @@ only exposes an `api_key_set` boolean to the UI.
 History is replayed verbatim each turn (tool_calls and tool results stored as
 they came), so the conversation is stateless on the server beyond Postgres.
 
+### Tool routing and provider latency
+
+Before each model call, `toolsForMessage` selects the smallest relevant subset
+from the caller's already permission-filtered catalog:
+
+- Greetings and general knowledge questions use a compact conversational prompt
+  and send **no operational tools**.
+- Recognized operational intents receive only the matching tool families. Short
+  confirmations inherit the recent user intent so a follow-up such as "yes" or
+  "continue" keeps the required tools.
+- An explicit request for the complete tool catalog, or an ambiguous operational
+  request, retains the complete permission-filtered catalog. This fallback
+  prevents routing heuristics from silently removing a capability.
+- The selected tools remain filtered by `ToolsForPermissions`; `Execute` reloads
+  authorization at every tool boundary and checks permissions and scope again.
+
+This reduces prompt-prefill work for local CPU models without disabling any
+capability. It is routing, not an authorization decision. The built-in Chat
+channel never advertises `execute_l4`: that direct-execution tool remains
+exclusive to authenticated OAuth MCP clients. Eligible unscoped administrators
+may read L4 grant status, but AI Chat does not dispatch L4 direct jobs.
+Provider response
+parsing keeps `reasoning_content` separate from user-visible `content`; reasoning
+metadata is neither persisted nor replayed to the next provider request. A
+reasoning-only/empty response is surfaced as an error instead of a blank answer.
+
+Private/local model endpoints receive a 10-minute request deadline to allow CPU
+inference; public providers retain the 120-second default. Caller cancellation
+is propagated without marking the provider unhealthy. The console displays
+provider/API errors in the chat thread and as a toast instead of silently clearing
+the working indicator.
+
 ### Permissions & access-scope enforcement
 
 `permissions` is the authenticated principal's permission set. The model only sees
@@ -308,3 +340,5 @@ complete capture. No more pages means only that the currently available
 sanitized stored representation has been read. Agent capture limits and
 sanitization budgets remain; omitted data cannot be recovered through this
 tool. Empty outputs carry the same coverage metadata.
+
+[executed on device: lab-farman (1e27526f-7012-4c0b-a188-9b7c434a2f51)]

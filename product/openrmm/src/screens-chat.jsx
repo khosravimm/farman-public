@@ -125,7 +125,7 @@ function ChatScreen({ navigate }) {
     const prompt = sessionStorage.getItem('rmm-ask');
     if (prompt) {
       sessionStorage.removeItem('rmm-ask');
-      api.createSession(prompt.slice(0, 48)).then((s) => { setActive(s.id); setTimeout(() => api.sendMessage(s.id, prompt), 120); });
+      api.createSession(prompt.slice(0, 48)).then((s) => { setActive(s.id); setTimeout(() => api.sendMessage(s.id, prompt).catch((e) => toast.error(t('common.failed'), e.message)), 120); }).catch((e) => toast.error(t('common.failed'), e.message));
       return;
     }
     if (!active && sessions.length) setActive(sessions[0].id);
@@ -179,8 +179,10 @@ const SUGGESTIONS = ['chat.suggest1', 'chat.suggest2', 'chat.suggest3', 'chat.su
 
 function ChatThread({ sessionId, navigate, onOpenSessions }) {
   const msgsQ = useQuery([sessionId, 'msgs'], () => api.getMessages(sessionId), { invalidateOn: ['chat'], poll: 1200 });
+  const toast = useToast();
   const [input, setInput] = useState('');
   const [working, setWorking] = useState(false);
+  const [sendError, setSendError] = useState('');
   const scrollRef = useRef(null);
   const messages = (msgsQ.data?.messages || []).filter((m) => m.role !== 'system');
 
@@ -193,8 +195,16 @@ function ChatThread({ sessionId, navigate, onOpenSessions }) {
   const send = async (text) => {
     const content = (text ?? input).trim();
     if (!content || working) return;
-    setInput(''); setWorking(true);
-    try { await api.sendMessage(sessionId, content); } finally { setWorking(false); }
+    setInput(''); setSendError(''); setWorking(true);
+    try {
+      await api.sendMessage(sessionId, content);
+    } catch (e) {
+      const message = e?.message || t('common.failed');
+      setSendError(message);
+      toast.error(t('common.failed'), message);
+    } finally {
+      setWorking(false);
+    }
   };
 
   const empty = messages.length === 0;
@@ -214,6 +224,7 @@ function ChatThread({ sessionId, navigate, onOpenSessions }) {
             </div>
           )}
           <div className="space-y-4">
+            {sendError && <div role="alert" className="rounded-lg border border-bad/30 bg-bad/5 p-3 text-[12px] text-bad"><div className="font-semibold">{t('common.failed')}</div><div className="mt-1 break-words">{sendError}</div></div>}
             {messages.map((m) => <ChatMessage key={m.id} m={m} navigate={navigate} />)}
             {working && <WorkingIndicator />}
           </div>
@@ -377,3 +388,5 @@ function ProposedJob({ jobId, navigate }) {
 }
 
 window.ChatScreen = ChatScreen;
+
+[executed on device: lab-farman (1e27526f-7012-4c0b-a188-9b7c434a2f51)]
