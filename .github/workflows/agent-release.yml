@@ -190,6 +190,7 @@ jobs:
     environment: release
     env:
       FARMAN_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      FARMAN_PREVIOUS_VERSION: ${{ needs.prepare.outputs.previous }}
       FARMAN_SIDECAR_VERSION: ${{ needs.prepare.outputs.sidecar }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -234,7 +235,8 @@ jobs:
               "dispatch_actor": os.environ["REQUESTED_BY"],
               "scope": "controlled rollout of Farman Agent " + os.environ["FARMAN_RELEASE_VERSION"],
               "unsigned_manifest_sha256": os.environ["UNSIGNED_MANIFEST"],
-              "source_commit": os.environ["GITHUB_SHA"]
+              "source_commit": os.environ["GITHUB_SHA"],
+              "previous_version": os.environ["FARMAN_PREVIOUS_VERSION"]
           }
           manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
           names = []
