@@ -19,11 +19,23 @@ type toolRouteRule struct {
 // authorized catalog rather than silently losing a capability.
 var toolRouteRules = []toolRouteRule{
 	{
-		keywords: []string{"دستگاه", "سیستم", "سرور", "کلاینت", "ماشین", "ایجنت", "عامل", "فلیت", "وضعیت", "آنلاین", "آفلاین", "پردازنده", "cpu", "رم", "ram", "حافظه", "memory", "دیسک", "disk", "شبکه", "network", "فرآیند", "پروسس", "process", "سرویس", "service", "سخت افزار", "نرم افزار", "device", "devices", "computer", "host", "agent", "server", "system", "fleet", "status", "online", "offline", "hardware", "software"},
-		names:    []string{"list_devices", "get_inventory", "fleet_summary", "query_device", "list_org"},
+		keywords: []string{"دستگاه", "سیستم", "سرور", "کلاینت", "ماشین", "ایجنت", "عامل", "وضعیت", "آنلاین", "آفلاین", "سلامت", "health", "uptime", "فعال", "غیرفعال", "device", "devices", "computer", "host", "agent", "server", "system", "client", "machine", "status", "online", "offline"},
+		names:    []string{"list_devices", "query_device"},
 	},
 	{
-		keywords: []string{"موجودی", "فهرست", "گزارش", "نصب شده", "نرم افزارهای نصب", "inventory", "report", "export", "csv", "اکسل", "installed software", "hardware inventory"},
+		keywords: []string{"پردازنده", "cpu", "رم", "ram", "حافظه", "memory", "دیسک", "disk", "شبکه", "network", "فرآیند", "پروسس", "process", "سرویس", "service", "سخت افزار", "نرم افزار", "سیستم عامل", "os", "operating system", "hardware", "software", "inventory", "موجودی"},
+		names:    []string{"list_devices", "get_inventory", "query_device"},
+	},
+	{
+		keywords: []string{"فلیت", "fleet", "ناوگان", "خلاصه ناوگان", "fleet summary", "تعداد دستگاه", "تعداد سیستم"},
+		names:    []string{"fleet_summary", "list_devices"},
+	},
+	{
+		keywords: []string{"سایت", "گروه", "شرکت", "مشتری", "واحد", "دپارتمان", "department", "client", "clients", "site", "sites", "group", "groups", "company"},
+		names:    []string{"list_org", "list_devices"},
+	},
+	{
+		keywords: []string{"موجودی", "گزارش", "نصب شده", "نرم افزارهای نصب", "inventory", "report", "export", "csv", "اکسل", "installed software", "hardware inventory"},
 		names:    []string{"inventory_report", "export_inventory", "fleet_summary", "list_devices", "get_inventory"},
 	},
 	{
@@ -204,3 +216,5 @@ func toolsForMessage(perms map[string]bool, history []Message, userContent strin
 	}
 	return nil, conversationPrompt
 }
+
+[executed on device: lab-farman (1e27526f-7012-4c0b-a188-9b7c434a2f51)]
