@@ -72,6 +72,11 @@ var toolRouteRules = []toolRouteRule{
 	},
 }
 
+var fullToolCatalogKeywords = []string{
+	"فهرست کامل ابزار", "فهرست ابزارها", "لیست ابزارها", "لیست ابزار", "همه ابزارها", "تمام ابزارها",
+	"available tools", "list tools", "all tools", "tool catalog", "tool list", "tool calling", "function calling",
+}
+
 var operationalSignals = []string{
 	"بررسی", "بررسی کن", "چک کن", "وضعیت", "اجرا", "نصب", "حذف", "آپدیت", "بروزرسانی", "به روزرسانی", "راه اندازی", "تنظیم", "پیکربندی", "تغییر", "انجام", "اصلاح", "دسترسی", "لیست", "فهرست", "گزارش", "جستجو", "ممیزی", "تست", "آزمون", "دستگاه", "سیستم", "سرور", "کلاینت", "ماشین", "سرویس", "شبکه", "فایل", "ترمینال", "دسکتاپ", "پالیسی", "وظیفه", "job", "device", "system", "server", "client", "computer", "host", "agent", "status", "check", "inspect", "run", "install", "uninstall", "update", "upgrade", "configure", "change", "access", "list", "show", "report", "search", "audit", "test", "query", "inventory", "fleet", "network", "process", "service", "file", "terminal", "desktop", "policy", "task", "script", "patch", "monitor", "alert", "reboot", "restart", "delete", "move", "create", "export", "download", "upload", "settings", "edit", "workspace", "l4", "mcp", "firewall", "ابزار", "ابزارها", "tool", "tools", "function", "function calling", "tool calling", "ایجنتیک", "agentic",
 }
@@ -165,6 +170,9 @@ func toolsForMessage(perms map[string]bool, history []Message, userContent strin
 	}
 	routeText = normalizeToolRouteText(routeText)
 	allowed := ToolsForPermissions(perms)
+	if containsAnyRouteTerm(routeText, fullToolCatalogKeywords) {
+		return allowed, systemPrompt
+	}
 	selected := make(map[string]bool)
 	matched := false
 	for _, rule := range toolRouteRules {
