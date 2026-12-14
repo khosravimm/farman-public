@@ -1,0 +1,6 @@
+{
+  "version": "0.13.3-farman.8",
+  "previous_version": "0.13.3-farman.7",
+  "sidecar_version": "0.19.0",
+  "authorize_deployment": false
+}
