@@ -108,6 +108,16 @@ func TestToolsForMessageUnknownOperationalRequestFallsBackToAuthorizedCatalog(t 
 	}
 }
 
+func TestToolsForMessageToolCatalogRequestKeepsFullAuthorizedCatalog(t *testing.T) {
+	tools, prompt := toolsForMessage(nil, nil, "فهرست کامل ابزارهای MCP را نشان بده")
+	if prompt != systemPrompt {
+		t.Fatal("tool catalog request did not use the operational prompt")
+	}
+	if got, want := len(tools), len(ToolsForPermissions(nil)); got != want {
+		t.Fatalf("tool catalog request returned %d tools, want all %d authorized tools", got, want)
+	}
+}
+
 func TestToolsForMessageGeneralQuestionDoesNotExposeOperationalTools(t *testing.T) {
 	tools, prompt := toolsForMessage(nil, nil, "What is BGP and how does path selection work?")
 	if len(tools) != 0 || prompt != conversationPrompt {
