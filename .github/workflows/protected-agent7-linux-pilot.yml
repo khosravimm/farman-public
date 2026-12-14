@@ -1,0 +1,119 @@
+name: Protected Farman .7 Linux pilot signing
+on:
+  push:
+    branches: [candidate/agent7-linux-pilot-signing]
+    paths:
+      - '.github/workflows/protected-agent7-linux-pilot.yml'
+      - 'tools/prepare_agent7_linux_pilot.py'
+      - 'tools/verify_agent7_linux_pilot.py'
+  workflow_dispatch:
+    inputs:
+      manifest_sha256:
+        description: Independently reviewed Linux pilot SHA256SUMS digest (not full release)
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: farman-release-signing
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate exact immutable native Linux artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REVIEW: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            test "$REVIEW" = 3353d9039600488a27a14fb97fd63f38154ff9e76678e8546582664804ab3047
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49346470912" | jq -e '.head_sha=="c1acde2f600206f291ab4f2baafbd5533ad927fc" and .path==".github/workflows/independent-agent7-release.yml"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/151855573003" | jq -e '.run_id==49346470912 and .conclusion=="success" and .name=="platform (ubuntu-latest, linux)"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16785538642" | jq -e '.name=="agent7-linux" and .expired==false and .digest=="sha256:c2c07a097c433c56bf0f60dbd12548ba479179c555ac87b99184cd4d4c063df9" and .workflow_run.id==49346470912' >/dev/null
+          root="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/c1acde2f600206f291ab4f2baafbd5533ad927fc" --jq .tree.sha)"
+          gh api "repos/$GITHUB_REPOSITORY/git/trees/$root" | jq -e '.tree | any(.path=="product" and .sha=="17bd524a81fd79b5ee2b469d3207860f402921e3")' >/dev/null
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49346470912
+          artifact-ids: 16785538642
+          path: native-linux
+      - name: Verify reviewed pilot manifest
+        run: |
+          set -euo pipefail
+          python3 tools/prepare_agent7_linux_pilot.py native-linux pilot
+          echo '3353d9039600488a27a14fb97fd63f38154ff9e76678e8546582664804ab3047  pilot/SHA256SUMS' | sha256sum -c
+  sign:
+    needs: preflight
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49346470912
+          artifact-ids: 16785538642
+          path: native-linux
+      - name: Independently reconstruct reviewed pilot and build signer
+        env:
+          REVIEW: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$REVIEW" = 3353d9039600488a27a14fb97fd63f38154ff9e76678e8546582664804ab3047
+          python3 tools/prepare_agent7_linux_pilot.py native-linux pilot
+          echo "$REVIEW  pilot/SHA256SUMS" | sha256sum -c
+          (cd product && go test ./cmd/rmm-sign -count=1 && go build -buildvcs=false -o "$RUNNER_TEMP/rmm-sign" ./cmd/rmm-sign)
+      - name: Sign only reviewed Linux pilot using existing release environment
+        env:
+          RMM_SIGNING_KEY: ${{ secrets.RMM_SIGNING_KEY }}
+          RMM_SIGNING_KEY_P256: ${{ secrets.RMM_SIGNING_KEY_P256 }}
+          RMM_UPDATE_PUBLIC_KEY: ${{ vars.RMM_UPDATE_PUBLIC_KEY }}
+          RMM_MANIFEST_PUBLIC_KEY: ${{ vars.RMM_MANIFEST_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$RMM_SIGNING_KEY" -a -n "$RMM_SIGNING_KEY_P256" -a -n "$RMM_UPDATE_PUBLIC_KEY" -a -n "$RMM_MANIFEST_PUBLIC_KEY"
+          test "$("$RUNNER_TEMP/rmm-sign" -print-public-key)" = "$RMM_UPDATE_PUBLIC_KEY"
+          test "$("$RUNNER_TEMP/rmm-sign" -print-public-key-p256)" = "$RMM_MANIFEST_PUBLIC_KEY"
+          "$RUNNER_TEMP/rmm-sign" pilot/rmm-agent-linux-amd64 pilot/rmm-remote-linux-amd64 pilot/SHA256SUMS
+          "$RUNNER_TEMP/rmm-sign" -p256 pilot/SHA256SUMS
+      - name: Independent public-key signature verification
+        env:
+          RMM_UPDATE_PUBLIC_KEY: ${{ vars.RMM_UPDATE_PUBLIC_KEY }}
+          RMM_MANIFEST_PUBLIC_KEY: ${{ vars.RMM_MANIFEST_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, os, pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])
+          raw=base64.b64decode(os.environ['RMM_UPDATE_PUBLIC_KEY'],validate=True)
+          assert len(raw)==32
+          (p/'ed.der').write_bytes(bytes.fromhex('302a300506032b6570032100')+raw)
+          (p/'ec.der').write_bytes(base64.b64decode(os.environ['RMM_MANIFEST_PUBLIC_KEY'],validate=True))
+          PY
+          openssl pkey -pubin -inform DER -in "$RUNNER_TEMP/ed.der" -pubout -out "$RUNNER_TEMP/ed.pem"
+          openssl pkey -pubin -inform DER -in "$RUNNER_TEMP/ec.der" -pubout -out "$RUNNER_TEMP/ec.pem"
+          python3 tools/verify_agent7_linux_pilot.py pilot "$RUNNER_TEMP/ed.pem" "$RUNNER_TEMP/ec.pem"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-agent7-linux-signed-pilot-only
+          path: pilot/
+          if-no-files-found: error
+          retention-days: 30
