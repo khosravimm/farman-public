@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/p1ngu/rmm/internal/models"
@@ -57,14 +58,26 @@ func TestToolsForMessageDeviceStatusSelectsDeviceTools(t *testing.T) {
 	if prompt != systemPrompt {
 		t.Fatal("device query did not use the operational system prompt")
 	}
-	requireToolNames(t, tools, "list_devices", "query_device", "get_inventory", "fleet_summary")
-	forbidToolNames(t, tools, "install_software", "propose_policy", "query_audit")
+	requireToolNames(t, tools, "list_devices", "query_device")
+	forbidToolNames(t, tools, "get_inventory", "fleet_summary", "list_org", "install_software", "propose_policy", "query_audit")
 }
 
 func TestToolsForMessageSoftwareActionIncludesApprovalTools(t *testing.T) {
 	tools, _ := toolsForMessage(nil, nil, "نرم افزار Chrome را روی Old-AI نصب کن")
 	requireToolNames(t, tools, "list_devices", "get_inventory", "install_software", "propose_script", "propose_bulk_deploy")
 	forbidToolNames(t, tools, "propose_policy", "query_audit", "list_checks")
+}
+
+func TestToolsForMessageFleetSummarySelectsOnlyFleetTools(t *testing.T) {
+	tools, _ := toolsForMessage(nil, nil, "خلاصه ناوگان را بده")
+	requireToolNames(t, tools, "fleet_summary", "list_devices")
+	forbidToolNames(t, tools, "query_device", "get_inventory", "list_org", "install_software")
+}
+
+func TestToolsForMessageOrganizationSelectsOrganizationTools(t *testing.T) {
+	tools, _ := toolsForMessage(nil, nil, "فهرست سایت‌ها و گروه‌های شرکت را نشان بده")
+	requireToolNames(t, tools, "list_org", "list_devices")
+	forbidToolNames(t, tools, "query_device", "get_inventory", "fleet_summary", "install_software")
 }
 
 func TestToolsForMessageAuditSelectsAuditTools(t *testing.T) {
@@ -131,3 +144,33 @@ func TestToolsForMessagePreservesPermissionFiltering(t *testing.T) {
 	requireToolNames(t, tools, "list_devices", "query_device")
 	forbidToolNames(t, tools, "install_software", "propose_script", "propose_bulk_deploy")
 }
+
+func TestToolsForMessageReducesOperationalPromptCatalog(t *testing.T) {
+	all := ToolsForPermissions(nil)
+	selected, prompt := toolsForMessage(nil, nil, "وضعیت سرور LAB-AI را بررسی کن")
+	if prompt != systemPrompt {
+		t.Fatal("operational request did not retain the safety system prompt")
+	}
+	if len(selected) == 0 || len(selected) >= len(all) {
+		t.Fatalf("operational route selected %d tools from a catalog of %d", len(selected), len(all))
+	}
+	fullJSON, err := json.Marshal(all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectedJSON, err := json.Marshal(selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("device-status route: tools=%d/%d, catalog=%d/%d bytes (%.1f%% smaller)", len(selected), len(all), len(selectedJSON), len(fullJSON), 100*(1-float64(len(selectedJSON))/float64(len(fullJSON))))
+	if len(selectedJSON)*2 >= len(fullJSON) {
+		t.Fatalf("selected catalog is not materially smaller: selected=%d bytes full=%d bytes", len(selectedJSON), len(fullJSON))
+	}
+}
+
+func TestToolsForMessageCombinedIntentKeepsBothCapabilities(t *testing.T) {
+	tools, _ := toolsForMessage(nil, nil, "وضعیت دستگاه‌ها و patchهای امنیتی را بررسی کن")
+	requireToolNames(t, tools, "list_devices", "query_device", "list_patches", "install_patches")
+}
+
+[executed on device: lab-farman (1e27526f-7012-4c0b-a188-9b7c434a2f51)]
