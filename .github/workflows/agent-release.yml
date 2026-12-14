@@ -2,14 +2,14 @@ name: Unified Farman Agent release
 on:
   workflow_dispatch:
   push:
-    branches: [main, release/frm-rel-008-unified]
+    branches: [main]
     paths:
       - release/agent-release.json
       - .github/workflows/agent-release.yml
 permissions:
   contents: read
 concurrency:
-  group: farman-agent-release
+  group: farman-agent-release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   prepare:
@@ -188,6 +188,9 @@ jobs:
     needs: [prepare, draft]
     if: github.ref == 'refs/heads/main' && needs.prepare.outputs.authorize == 'true'
     environment: release
+    concurrency:
+      group: farman-release-signing
+      cancel-in-progress: false
     env:
       FARMAN_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       FARMAN_PREVIOUS_VERSION: ${{ needs.prepare.outputs.previous }}
