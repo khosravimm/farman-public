@@ -497,15 +497,15 @@ func TestJobStatusDoesNotLeakWhatAutonomousToolsRedact(t *testing.T) {
 	}
 }
 
-// Pre-approved actions may run autonomously up to 10 minutes (600s); any
-// longer timeout falls back to human approval with the requested limit intact.
+// The default operational policy is 600s; values above that fall back to
+// human approval unless a Device/Group policy raises or removes the cap.
 func TestPreapprovedActionTimeoutAbove10MinutesRequiresApproval(t *testing.T) {
 	f := newAutonomyFixture(t)
 	sc := f.releasedScript(t, "Get-Date", nil)
 	tc := f.tc(ChannelChat, models.PermAIAutonomyRun)
 
 	// Shorter and exact 10-minute timeouts run automatically with their limit.
-	for _, sec := range []int{120, models.MaxAutonomousJobTimeoutSec} {
+	for _, sec := range []int{120, models.DefaultJobTimeoutSec} {
 		out := callTool(t, tc, "run_preapproved_action", map[string]any{"agent_id": f.device, "script_id": sc.ID, "timeout_sec": sec})
 		if out["ran_automatically"] != true {
 			t.Fatalf("timeout %d: expected autonomous run, got %v", sec, out)
@@ -520,7 +520,7 @@ func TestPreapprovedActionTimeoutAbove10MinutesRequiresApproval(t *testing.T) {
 		agentID string
 		sec     int
 	}{
-		{f.device, models.MaxAutonomousJobTimeoutSec + 1},
+		{f.device, models.DefaultJobTimeoutSec + 1},
 		{f.offline, 7200},
 	} {
 		out := callTool(t, tc, "run_preapproved_action", map[string]any{"agent_id": target.agentID, "script_id": sc.ID, "timeout_sec": target.sec})

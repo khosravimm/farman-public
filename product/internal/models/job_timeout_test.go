@@ -8,7 +8,7 @@ import (
 )
 
 func TestJobTimeoutValidation(t *testing.T) {
-	for _, valid := range []int{MinJobTimeoutSec, 30, DefaultJobTimeoutSec, 3600, MaxJobTimeoutSec} {
+	for _, valid := range []int{MinJobTimeoutSec, 30, DefaultJobTimeoutSec, 3600, 86400, 1_000_000} {
 		if err := ValidateJobTimeout(valid); err != nil {
 			t.Errorf("ValidateJobTimeout(%d) unexpected error: %v", valid, err)
 		}
@@ -18,27 +18,28 @@ func TestJobTimeoutValidation(t *testing.T) {
 		}
 	}
 
-	// Omitted values default to DefaultJobTimeoutSec (600s).
+	// Zero is a valid explicit policy value (Unlimited), while legacy normalization
+// still maps an omitted zero-valued struct field to the historical default.
+	if err := ValidateJobTimeout(0); err != nil {
+		t.Fatalf("ValidateJobTimeout(0) = %v, want Unlimited accepted", err)
+	}
 	if got, err := NormalizeJobTimeout(0); err != nil || got != DefaultJobTimeoutSec {
 		t.Errorf("NormalizeJobTimeout(0) = (%d, %v), want (%d, nil)", got, err, DefaultJobTimeoutSec)
 	}
 
-	// Explicit 0 and out-of-range values are rejected.
-	for _, bad := range []int{-60, -1, 0, 1, 4, MaxJobTimeoutSec + 1, 1_000_000} {
+	// Negative and sub-minimum finite values are rejected; there is no product maximum.
+	for _, bad := range []int{-60, -1, 1, 4} {
 		if err := ValidateJobTimeout(bad); err == nil {
 			t.Errorf("ValidateJobTimeout(%d) expected error, got nil", bad)
 		}
-		if bad != 0 {
-			if _, err := NormalizeJobTimeout(bad); err == nil {
-				t.Errorf("NormalizeJobTimeout(%d) expected error, got nil", bad)
-			}
+		if _, err := NormalizeJobTimeout(bad); err == nil {
+			t.Errorf("NormalizeJobTimeout(%d) expected error, got nil", bad)
 		}
 	}
 }
 
 // An optional timeout_sec in a request body: omitted takes the caller's
-// fallback; anything present must be valid, and an explicit null, 0, fraction
-// or string is refused rather than turned into the default.
+// fallback; explicit zero is Unlimited, while null, fractions and strings are refused.
 func TestOptionalTimeoutSecJSON(t *testing.T) {
 	type body struct {
 		Name       string             `json:"name"`
@@ -58,9 +59,11 @@ func TestOptionalTimeoutSecJSON(t *testing.T) {
 		t.Fatalf("omitted resolves to %d, want the caller's fallback 14400", got)
 	}
 	for raw, want := range map[string]int{
+		`{"timeout_sec":0}`:             0,
 		`{"timeout_sec":5}`:             5,
 		`{"timeout_sec":7200}`:          7200,
 		`{"timeout_sec":86400}`:         86400,
+		`{"timeout_sec":1000000}`:       1000000,
 		`{"TIMEOUT_SEC":3600}`:          3600, // Go matches keys regardless of case
 		`{"timeout_sec": 600 }`:         600,
 		`{"name":"x","timeout_sec":60}`: 60,
@@ -72,10 +75,8 @@ func TestOptionalTimeoutSecJSON(t *testing.T) {
 	}
 	for _, raw := range []string{
 		`{"timeout_sec":null}`,
-		`{"timeout_sec":0}`,
 		`{"timeout_sec":-1}`,
 		`{"timeout_sec":4}`,
-		`{"timeout_sec":86401}`,
 		`{"timeout_sec":600.5}`,
 		`{"timeout_sec":1800.0}`, // whole seconds as integers, as edit proposals require
 		`{"timeout_sec":1.2e3}`,
@@ -83,8 +84,6 @@ func TestOptionalTimeoutSecJSON(t *testing.T) {
 		`{"timeout_sec":true}`,
 		`{"timeout_sec":[600]}`,
 		`{"timeout_sec":{"v":600}}`,
-		`{"TIMEOUT_SEC":0}`,
-		`{"TIMEOUT_SEC":999999}`,
 		`{"timeout_sec":600,"timeout_sec":600}`,
 		`{"timeout_sec":60,"TIMEOUT_SEC":86400}`,
 	} {
@@ -116,7 +115,13 @@ func TestValidateScheduleTimeout(t *testing.T) {
 		t.Fatalf("custom TimeoutSec = %d, want 7200", tCustom.TimeoutSec)
 	}
 
-	for _, bad := range []int{-1, 4, 86401} {
+	tLong := base
+	tLong.TimeoutSec = 86401
+	if err := ValidateSchedule(&tLong); err != nil {
+		t.Fatalf("timeout above former 24h ceiling: %v", err)
+	}
+
+	for _, bad := range []int{-1, 4} {
 		tk := base
 		tk.TimeoutSec = bad
 		if err := ValidateSchedule(&tk); err == nil || !strings.Contains(err.Error(), "timeout_sec") {

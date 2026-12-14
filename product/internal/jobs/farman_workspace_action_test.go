@@ -44,7 +44,8 @@ func TestFarmanWorkspaceActionReviewedReleaseCompatibility(t *testing.T) {
   {"0.13.3-farman.3",false}, {"0.13.3-farman.4",true}, {"0.13.3-farman.5",true},
   // The explicitly version-gated paging candidate was added by ec3af6c3dd1f.
   {"0.13.3-farman.5.lab.123456789abc",false}, {"0.13.3-farman.6",true},
-  {"0.13.3-farman.6.lab.123456789abc",false}, {"0.13.3-farman.7",false}, {"",false},
+  {"0.13.3-farman.6.lab.123456789abc",false}, {"0.13.3-farman.7",true},
+  {"0.13.3-farman.7.lab.123456789abc",false}, {"",false},
  } {
   if got:=supportsFarmanWorkspaceAction(tc.version); got!=tc.want {t.Errorf("version %q: got %v, want %v",tc.version,got,tc.want)}
  }

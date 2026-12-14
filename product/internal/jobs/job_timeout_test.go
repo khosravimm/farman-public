@@ -111,8 +111,9 @@ func TestJobTimeoutFlowsThroughServiceAndDispatch(t *testing.T) {
 		}
 	}
 
-	// 5. Out-of-range timeouts are rejected across entry points.
-	for _, bad := range []int{-5, 4, 86401} {
+	// 5. Only negative/sub-minimum finite values are rejected; the former 24h
+	// ceiling is gone.
+	for _, bad := range []int{-5, 4} {
 		if _, err := svc.Propose(ctx, "a1", "bash", "echo", "bad", "admin", true, bad); err == nil {
 			t.Errorf("Propose(timeout=%d) expected error", bad)
 		}
@@ -157,18 +158,18 @@ func TestRedispatchOfSentJobDoesNotFailIt(t *testing.T) {
 	}
 }
 
-func TestStartAutonomousCapsTimeoutAt10Minutes(t *testing.T) {
+func TestStartAutonomousHonorsConfiguredTimeoutPolicy(t *testing.T) {
 	ctx := context.Background()
 	scriptID := "sc-1"
 
-	// Allowed: omitted (0 -> 600), shorter (120), and exact cap (600).
+	// Default deployment policy remains 600s unless a Device/Group override says otherwise.
 	for _, tc := range []struct {
 		in   int
 		want int
 	}{
 		{0, models.DefaultJobTimeoutSec},
 		{120, 120},
-		{models.MaxAutonomousJobTimeoutSec, models.MaxAutonomousJobTimeoutSec},
+		{models.DefaultJobTimeoutSec, models.DefaultJobTimeoutSec},
 	} {
 		st := &autonomousFakeStore{fakeStore: newFakeStore()}
 		sender := &recordingSender{}
@@ -188,8 +189,8 @@ func TestStartAutonomousCapsTimeoutAt10Minutes(t *testing.T) {
 		}
 	}
 
-	// Refused: anything above 600s must go through human approval, never autonomous dispatch.
-	for _, over := range []int{models.MaxAutonomousJobTimeoutSec + 1, 7200, models.MaxJobTimeoutSec} {
+	// The default policy still refuses values above its configured 600s cap.
+	for _, over := range []int{models.DefaultJobTimeoutSec + 1, 7200, 90000} {
 		st := &autonomousFakeStore{fakeStore: newFakeStore()}
 		sender := &recordingSender{}
 		svc := New(st, sender)

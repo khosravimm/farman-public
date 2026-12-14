@@ -183,6 +183,12 @@ var migrationV50SQL string
 //go:embed migrations/051_farman_l4_enabled.sql
 var migrationV51SQL string
 
+//go:embed migrations/052_farman_l4_direct.sql
+var migrationV52SQL string
+
+//go:embed migrations/053_farman_runtime_limits.sql
+var migrationV53SQL string
+
 var migrations = []migration{
 	{version: 1, name: "baseline", sql: migrationV1SQL},
 	{version: 2, name: "pending_totp_secret", sql: migrationV2SQL},
@@ -235,6 +241,8 @@ var migrations = []migration{
 	{version: 49, name: "farman_l4_grants", sql: migrationV49SQL},
 	{version: 50, name: "farman_l4_environment", sql: migrationV50SQL},
 	{version: 51, name: "farman_l4_enabled", sql: migrationV51SQL},
+	{version: 52, name: "farman_l4_direct", sql: migrationV52SQL},
+	{version: 53, name: "farman_runtime_limits", sql: migrationV53SQL},
 }
 
 // Migrate applies pending migrations atomically. The transaction-scoped lock

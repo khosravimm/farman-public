@@ -48,8 +48,8 @@ func TestFarmanL4StatusEnvironmentParity(t *testing.T) {
     check:=func(want string){
         t.Helper()
         got:=Execute(ctx,ToolContext{Store:st,Permissions:full},"list_l4_grant_status",raw)
-        var out struct{ DeviceEnvironment struct{ Environment string `json:"environment"` } `json:"device_environment"` }
-        if err:=json.Unmarshal([]byte(got.Output),&out);err!=nil||out.DeviceEnvironment.Environment!=want||len(got.CreatedJobIDs)!=0{
+        var out struct{ Policy struct{Source string `json:"source"`} `json:"operational_policy"`; DeviceEnvironment struct{ Environment string `json:"environment"` } `json:"device_environment"` }
+        if err:=json.Unmarshal([]byte(got.Output),&out);err!=nil||out.Policy.Source!="default"||out.DeviceEnvironment.Environment!=want||len(got.CreatedJobIDs)!=0{
             t.Fatalf("status parity: %s %v",got.Output,err)
         }
     }

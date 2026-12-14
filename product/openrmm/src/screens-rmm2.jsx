@@ -1749,6 +1749,7 @@ function SettingsScreen() {
     { value: 'users', label: t('settings.tab.users') },
     ...(can('roles.manage') ? [{ value: 'roles', label: t('settings.tab.roles') }] : []),
     ...(can('api_tokens.manage') ? [{ value: 'tokens', label: t('settings.tab.tokens') }] : []),
+    ...(can('settings.manage') && can('users.manage') ? [{ value: 'l4', label: t('l4.simple.settingsTab') }] : []),
     ...(can('settings.manage') ? [{ value: 'config', label: t('settings.tab.config') }] : []),
     ...(can('settings.manage') ? [{ value: 'email', label: t('settings.tab.email') }] : []),
     ...(can('enrollment.manage') ? [{ value: 'enroll', label: t('settings.tab.enroll') }] : []),
@@ -1762,6 +1763,7 @@ function SettingsScreen() {
       {tab === 'users' && <><LanguagePicker /><ChangePasswordCard /><TwoFactorCard /><NotificationsCard />{can('users.manage') && <UsersPanel canAdmin />}</>}
       {tab === 'roles' && can('roles.manage') && <RolesPanel />}
       {tab === 'tokens' && can('api_tokens.manage') && <><APITokensPanel /><OAuthAppsPanel /></>}
+      {tab === 'l4' && can('settings.manage') && can('users.manage') && <L4SimpleUsersPanel />}
       {tab === 'config' && can('settings.manage') && <ConfigPanel />}
       {tab === 'email' && can('settings.manage') && <SMTPPanel />}
       {tab === 'enroll' && can('enrollment.manage') && <EnrollPanel canAdmin={can('enrollment.manage')} />}
@@ -1769,6 +1771,69 @@ function SettingsScreen() {
       </ErrorBoundary>
     </Page>
   );
+}
+
+
+function L4SimpleUsersPanel() {
+  const toast = useToast();
+  const [users, setUsers] = useState([]);
+  const [selected, setSelected] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [l4UserSelectionDirty, setL4UserSelectionDirty] = useState(false);
+
+  const reload = async () => {
+    setLoaded(false); setLoadError('');
+    try {
+      const [accounts, policy] = await Promise.all([api.listUsers(), api.getSimpleL4Users()]);
+      setUsers(accounts.users || []);
+      setSelected(policy.user_ids || []);
+      setL4UserSelectionDirty(false);
+    } catch (e) { setLoadError(e.message || t('common.failed')); }
+    finally { setLoaded(true); }
+  };
+  useEffect(() => { reload(); }, []);
+  const toggle = (userID, enabled) => {
+    setSelected(old => enabled ? [...new Set([...old, userID])] : old.filter(id => id !== userID));
+    setL4UserSelectionDirty(true);
+  };
+  const save = async () => {
+    if (saving || !loaded || loadError) return;
+    setSaving(true);
+    try {
+      const next = await api.setSimpleL4Users(selected);
+      setSelected(next.user_ids || []);
+      setL4UserSelectionDirty(false);
+      toast.success(t('l4.simple.saved'));
+    } catch (e) { toast.error(t('common.failed'), e.message); }
+    finally { setSaving(false); }
+  };
+
+  return <Card className="p-5 mb-5 max-w-2xl space-y-4">
+    <div className="flex items-center gap-2">
+      <Icon name="shield" size={18} className="text-muted" />
+      <h3 className="font-semibold text-ink">{t('l4.simple.usersTitle')}</h3>
+    </div>
+    <p className="text-sm text-muted">{t('l4.simple.usersHelp')}</p>
+    {!loaded && <p role="status">{t('common.loading')}</p>}
+    {!!loadError && <p role="alert" className="text-bad">{loadError} <Button size="sm" onClick={reload}>{t('action.retry')}</Button></p>}
+    {loaded && !loadError && <>
+      <div className="space-y-2 max-h-80 overflow-y-auto rounded-lg border border-line p-3">
+        {users.filter(u => !u.disabled_at).map(u => <label key={u.id} className="flex items-center gap-3 rounded-lg p-2 hover:bg-elevated cursor-pointer">
+          <input type="checkbox" checked={selected.includes(u.id)} onChange={e => toggle(u.id, e.target.checked)} disabled={saving} />
+          <span className="text-sm text-ink">{u.username}</span>
+          <span className="text-xs text-muted">{u.role}</span>
+        </label>)}
+      </div>
+      <p className="text-xs text-muted">{t('l4.simple.usersFootnote')}</p>
+      <div className="flex items-center gap-3">
+        <Button variant="primary" disabled={!l4UserSelectionDirty || saving} loading={saving} onClick={save}>{t('action.save')}</Button>
+        <Button variant="secondary" disabled={saving || !l4UserSelectionDirty} onClick={reload}>{t('action.cancel')}</Button>
+        <span className="text-xs text-muted">{selected.length} {t('l4.simple.selected')}</span>
+      </div>
+    </>}
+  </Card>;
 }
 
 // LanguagePicker sits on the personal tab, next to the password and 2FA cards,
@@ -2859,9 +2924,10 @@ function FarmanOperationalPanel({ fixedKind, fixedId, targetName } = {}) {
   const [policyAttempt,setPolicyAttempt]=useState(0);
   const [error,setError]=useState('');
   const fields=[
-    ['autonomous_timeout_cap_seconds','cfg.farmanDuration',86400],
+    ['autonomous_timeout_cap_seconds','cfg.farmanDuration',null],
     ['result_wait_seconds','cfg.farmanWait',86400],
     ['output_page_bytes','cfg.farmanOutput',2097152],
+    ['job_output_capture_bytes','cfg.farmanCapture',null],
   ];
   const baseline=p=>Object.fromEntries(Object.entries(p.override||p.effective.limits).map(([k,v])=>[k,String(v)]));
   const accept=p=>{setPolicy(p);setValues(baseline(p));};
@@ -2884,7 +2950,7 @@ function FarmanOperationalPanel({ fixedKind, fixedId, targetName } = {}) {
     if(!dirty&&!busy)return;
     return farmanProtectOperationalDraft(window,busy);
   },[dirty,busy]);
-  const fieldValid=(key,max)=>/^[0-9]+$/.test(values[key]||'')&&Number(values[key])<=max;
+  const fieldValid=(key,max)=>/^[0-9]+$/.test(values[key]||'')&&(max==null||Number(values[key])<=max);
   const valid=!!policy&&fields.every(([key,,max])=>fieldValid(key,max));
   const filtered=targets.filter(x=>x.id===id||[x.hostname,x.name,x.id].some(v=>String(v||'').toLowerCase().includes(search.trim().toLowerCase())));
   const save=async(inherit)=>{
@@ -2914,8 +2980,8 @@ function FarmanOperationalPanel({ fixedKind, fixedId, targetName } = {}) {
       {policy.impact&&<p className="text-sm text-muted">{t('cfg.farmanImpact',{total:policy.impact.total_devices,inheriting:policy.impact.inheriting_devices,overrides:policy.impact.device_overrides})}</p>}
       {fields.map(([key,label,max])=><div key={key} className="flex flex-wrap items-end gap-2">
         <Field label={t(label)} className="flex-1 min-w-[150px]">
-          <Input aria-label={t(label)} aria-invalid={!fieldValid(key,max)} type="number" min={0} max={max} step={1} disabled={busy} value={values[key]??''} onChange={e=>setValues(v=>({...v,[key]:e.target.value}))}/>
-          {!fieldValid(key,max)&&<span role="alert" className="text-bad text-xs">{t('cfg.farmanInvalid',{max})}</span>}
+          <Input aria-label={t(label)} aria-invalid={!fieldValid(key,max)} type="number" min={0} {...(max==null?{}:{max})} step={1} disabled={busy} value={values[key]??''} onChange={e=>setValues(v=>({...v,[key]:e.target.value}))}/>
+          {!fieldValid(key,max)&&<span role="alert" className="text-bad text-xs">{max==null?t('cfg.farmanInvalidUnlimited'):t('cfg.farmanInvalid',{max})}</span>}
         </Field>
         <Button type="button" aria-label={t(label)+': '+t('cfg.farmanUnlimited')} aria-pressed={values[key]==='0'} variant={values[key]==='0'?'primary':'secondary'} disabled={busy} onClick={()=>setValues(v=>({...v,[key]:'0'}))}>{t('cfg.farmanUnlimited')}</Button>
       </div>)}

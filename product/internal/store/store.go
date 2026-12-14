@@ -664,7 +664,7 @@ func (s *Store) CreateAutonomousJob(ctx context.Context, j *models.Job, limits A
 	}
 	j.ID = newID()
 	timeoutSec := j.TimeoutSec
-	if timeoutSec == 0 {
+	if timeoutSec == 0 && j.Autonomy != models.AutonomyDirect {
 		timeoutSec = models.DefaultJobTimeoutSec
 	}
 	if _, err := tx.Exec(ctx,

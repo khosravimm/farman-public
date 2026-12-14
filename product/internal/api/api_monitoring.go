@@ -112,6 +112,9 @@ func decodeTaskPayload(body []byte, fallbackTimeout int) (models.Task, error) {
 		return models.Task{}, errors.New("invalid body")
 	}
 	t := req.Task
+	if req.TimeoutSec.Set && req.TimeoutSec.Value == 0 {
+		return models.Task{}, errors.New("timeout_sec must be at least 5 seconds for scheduled tasks")
+	}
 	t.TimeoutSec = req.TimeoutSec.Resolve(fallbackTimeout)
 	return t, nil
 }

@@ -60,14 +60,12 @@ function fmtDuration(sec) {
   return parts.join(' ');
 }
 
-// jobTimeoutValid accepts what the server accepts as timeout_sec: whole seconds
-// from 5 to 86400 (24 hours). A form keeps its submit off until the field is
-// valid, rather than sending an empty or mistyped limit that becomes the
-// default.
+// Normal job/task timeout_sec is finite: whole seconds >= 5 with no product
+// maximum. Unlimited is reserved for Farman operational policy / Direct L4.
 function jobTimeoutValid(value) {
   const raw = String(value ?? '').trim();
   const n = Number(raw);
-  return raw !== '' && Number.isInteger(n) && n >= 5 && n <= 86400;
+  return raw !== '' && Number.isInteger(n) && n >= 5;
 }
 
 // deviceNames are every name a device is found by: the hostname shown, the

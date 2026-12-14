@@ -7,9 +7,10 @@ function jobResultOverdue(job, now = Date.now()) {
   if (!job || !['sent', 'running'].includes(job.status)) return false;
   if (typeof job.updated_at !== 'string' || !job.updated_at) return false;
   const updated = Date.parse(job.updated_at);
-  const timeout = job.timeout_sec === 0 || job.timeout_sec == null ? 600 : job.timeout_sec;
+  if (job.timeout_sec === 0) return false;
+  const timeout = job.timeout_sec == null ? 600 : job.timeout_sec;
   if (!Number.isFinite(updated) || updated > now || !Number.isFinite(now) ||
-      !Number.isInteger(timeout) || timeout < 5 || timeout > 86400) return false;
+      !Number.isInteger(timeout) || timeout < 5) return false;
   return now - updated >= (timeout + 30) * 1000;
 }
 

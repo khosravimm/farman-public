@@ -19,7 +19,8 @@ test('job result overdue is a display observation, not a terminal outcome',()=>{
   assert.equal(sandbox.jobResultOverdue(job('sent',-1),now),false);
   assert.equal(sandbox.jobResultOverdue(job('sent',3600,-1),now),false);
   assert.equal(sandbox.jobResultOverdue(job('sent',629,0),now),false);
-  assert.equal(sandbox.jobResultOverdue(job('sent',630,0),now),true);
+  assert.equal(sandbox.jobResultOverdue(job('sent',630,0),now),false);
+  assert.equal(sandbox.jobResultOverdue(job('sent',86400,0),now),false);
   assert.equal(sandbox.jobResultOverdue({status:'sent',updated_at:'invalid'},now),false);
   const j=job('sent',120);const snapshot=JSON.stringify(j);
   assert.equal(sandbox.jobResultOverdue(j,now),true);assert.equal(JSON.stringify(j),snapshot);

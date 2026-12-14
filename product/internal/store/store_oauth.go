@@ -187,21 +187,28 @@ func (s *Store) CreateOAuthToken(ctx context.Context, tokenHash string, refreshH
 	return err
 }
 
-// OAuthTokenPrincipal resolves a non-expired access token to its bound user and
-// that user's role (for authMiddleware). Empty ok when unknown/expired.
-func (s *Store) OAuthTokenPrincipal(ctx context.Context, tokenHash string, resources ...string) (userID, role string, ok bool, err error) {
+// OAuthTokenIdentity resolves a non-expired MCP access token to the durable
+// application identity and user principal. The access token itself is a
+// rotating credential and must never be used as an L4 grant identifier.
+func (s *Store) OAuthTokenIdentity(ctx context.Context, tokenHash string, resources ...string) (userID, role, clientID string, ok bool, err error) {
 	err = s.pool.QueryRow(ctx,
-		`SELECT o.user_id::text, u.role FROM oauth_tokens o JOIN users u ON u.id = o.user_id
+		`SELECT o.user_id::text, u.role, o.client_id FROM oauth_tokens o JOIN users u ON u.id = o.user_id
 		 JOIN oauth_clients c ON c.client_id = o.client_id AND c.status = 'approved'
 		 WHERE o.token_hash=$1 AND o.expires_at > now() AND u.disabled_at IS NULL AND o.resource=$2 AND o.scope='mcp'`, tokenHash, oauthResource(resources)).
-		Scan(&userID, &role)
+		Scan(&userID, &role, &clientID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", false, nil
+		return "", "", "", false, nil
 	}
 	if err != nil {
-		return "", "", false, err
+		return "", "", "", false, err
 	}
-	return userID, role, true, nil
+	return userID, role, clientID, true, nil
+}
+
+// OAuthTokenPrincipal is retained for existing callers that need only user/role.
+func (s *Store) OAuthTokenPrincipal(ctx context.Context, tokenHash string, resources ...string) (userID, role string, ok bool, err error) {
+	userID, role, _, ok, err = s.OAuthTokenIdentity(ctx, tokenHash, resources...)
+	return
 }
 
 // PurgeExpiredOAuth deletes expired authorization codes and access tokens. Codes

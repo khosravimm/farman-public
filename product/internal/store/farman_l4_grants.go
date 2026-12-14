@@ -14,7 +14,7 @@ import (
 // L4GrantRecord is the persisted, bounded authorization record. These methods
 // are storage primitives, not authorization endpoints.
 type L4GrantRecord struct {
- ID, Principal, DeviceID, Environment string
+ ID, Principal, DeviceID, ClientID, Environment string
  ExpiresAt time.Time
  RevokedAt *time.Time
  Operations map[string]bool
@@ -25,12 +25,12 @@ func (s *Store) GetL4Grant(ctx context.Context,id string) (L4GrantRecord,error) 
  return scanL4Grant(s.pool.QueryRow(ctx,l4GrantSelect+" WHERE id=$1",id))
 }
 
-const l4GrantSelect = `SELECT id,principal,device_id,environment,expires_at,revoked_at,operations,script_id,script_sha256 FROM farman_l4_grants`
+const l4GrantSelect = `SELECT id,principal,device_id,client_id,environment,expires_at,revoked_at,operations,script_id,script_sha256 FROM farman_l4_grants`
 
 func scanL4Grant(row pgx.Row) (L4GrantRecord,error) {
  var g L4GrantRecord
  var ops []byte
- err:=row.Scan(&g.ID,&g.Principal,&g.DeviceID,&g.Environment,&g.ExpiresAt,&g.RevokedAt,&ops,&g.ScriptID,&g.ScriptSHA256)
+ err:=row.Scan(&g.ID,&g.Principal,&g.DeviceID,&g.ClientID,&g.Environment,&g.ExpiresAt,&g.RevokedAt,&ops,&g.ScriptID,&g.ScriptSHA256)
  if errors.Is(err,pgx.ErrNoRows){return L4GrantRecord{},ErrNotFound}
  if err!=nil{return L4GrantRecord{},err}
  if err=json.Unmarshal(ops,&g.Operations);err!=nil{return L4GrantRecord{},err}

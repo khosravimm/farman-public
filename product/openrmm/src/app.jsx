@@ -331,6 +331,8 @@ const NAV = [
 function Sidebar({ route, navigate, mobileOpen, onClose }) {
   const { user, role, logout, can } = useAuth();
   const jobsQ = useQuery(['nav-jobs', role], () => can('jobs.view') ? api.listJobs() : Promise.resolve({ jobs: [] }), { invalidateOn: ['jobs'], poll: can('jobs.view') ? 5000 : 0 });
+  const configQ = useQuery(['nav-runtime-config'], () => api.getConfig(), { poll: 60000 });
+  const serverVersion = configQ.data?.server?.version;
   const alertsQ = useQuery(['nav-alerts', role], () => can('alerts.view') ? api.listAlerts() : Promise.resolve({ alerts: [] }), { invalidateOn: ['alerts'], poll: can('alerts.view') ? 8000 : 0 });
   const awaiting = (jobsQ.data?.jobs || []).filter((j) => j.status === 'awaiting_approval').length;
   const openAlerts = alertsQ.data?.counts?.new ?? (alertsQ.data?.alerts || []).filter((a) => a.status === 'new').length;
@@ -344,7 +346,9 @@ function Sidebar({ route, navigate, mobileOpen, onClose }) {
         <BrandMark size={28} />
         <div className="min-w-0">
           <div className="text-[14px] font-semibold text-ink tracking-tight leading-none">فرمان | Farman</div>
-          <div className="text-[10.5px] text-faint mt-0.5">{t('app.console')}</div>
+          <div className="text-[10.5px] text-faint mt-0.5">
+            {t('app.console')}{serverVersion ? <span className="mono"> · v{serverVersion}</span> : null}
+          </div>
         </div>
         <button aria-label={t('nav.close')} onClick={onClose} className="ml-auto p-1.5 text-faint hover:text-ink md:hidden"><Icon name="close" size={18} /></button>
       </div>

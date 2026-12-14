@@ -54,12 +54,12 @@ test('fmtDuration shows a time limit exactly, without rounding to minutes', () =
   for (const [sec, want] of Object.entries(cases)) assert.equal(sandbox.fmtDuration(Number(sec)), want, `fmtDuration(${sec})`);
 });
 
-test('jobTimeoutValid accepts only what the server accepts: whole seconds from 5 to 86400', () => {
+test('jobTimeoutValid accepts finite whole seconds from 5 upward with no product maximum', () => {
   const sandbox = { t: tUnits, cx: (...v) => v.filter(Boolean).join(' ') };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(timeoutKit, { loader: 'jsx' }).code, sandbox);
-  for (const ok of [5, 600, 86400, '5', ' 3600 ', '86400']) assert.equal(sandbox.jobTimeoutValid(ok), true, `valid: ${JSON.stringify(ok)}`);
-  for (const bad of ['', '  ', null, undefined, 'abc', 0, 4, '4', 86401, '86401', 600.5, '600.5', -1, NaN]) assert.equal(sandbox.jobTimeoutValid(bad), false, `invalid: ${JSON.stringify(bad)}`);
+  for (const ok of [5, 600, 86400, 86401, 90000, '5', ' 3600 ', '86400', '90000']) assert.equal(sandbox.jobTimeoutValid(ok), true, `valid: ${JSON.stringify(ok)}`);
+  for (const bad of ['', '  ', null, undefined, 'abc', 0, 4, '4', 600.5, '600.5', -1, NaN]) assert.equal(sandbox.jobTimeoutValid(bad), false, `invalid: ${JSON.stringify(bad)}`);
 });
 
 test('JobTimeoutField marks an invalid limit and spells out a valid one', () => {
@@ -74,7 +74,7 @@ test('JobTimeoutField marks an invalid limit and spells out a valid one', () => 
   assert.match(text(valid), /1h 30m/);
   input.props.onChange({ target: { value: '90' } });
   assert.deepEqual(changes, ['90'], 'onChange gets the typed value');
-  for (const bad of ['', 'abc', '4', '86401', '1.5']) {
+  for (const bad of ['', 'abc', '4', '1.5']) {
     const tree = sandbox.JobTimeoutField({ value: bad, onChange() {} });
     assert.equal(timeoutInput(tree).props['aria-invalid'], true, `invalid: ${bad}`);
     assert.match(timeoutInput(tree).props.className, /border-bad/);
@@ -141,7 +141,7 @@ test('TaskEditor defaults timeout_sec to 600, loads existing timeout, and saves 
 test('TaskEditor keeps Save off while the timeout is empty or out of range', () => {
   const editor = taskEditorHarness({ id: 't1', name: 'Backup', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 600, enabled: true, timezone: 'UTC' });
   assert.ok(!primary(editor.tree()).props.disabled);
-  for (const bad of ['', '4', '86401', '12.5']) {
+  for (const bad of ['', '4', '12.5']) {
     editor.timeoutInput().props.onChange({ target: { value: bad } });
     editor.render();
     assert.equal(primary(editor.tree()).props.disabled, true, `Save is off for ${JSON.stringify(bad)}`);
@@ -272,7 +272,7 @@ test('RunScriptForm keeps its submit off while the timeout is invalid, instead o
   walk((n) => n.type === 'CodeEditor', form.tree())[0].props.onChange('uptime');
   form.render();
   assert.ok(!primary(form.tree()).props.disabled);
-  for (const bad of ['', 'x', '3', '90000']) {
+  for (const bad of ['', 'x', '3']) {
     timeoutInput(form.tree()).props.onChange({ target: { value: bad } });
     form.render();
     assert.equal(primary(form.tree()).props.disabled, true, `off for ${JSON.stringify(bad)}`);

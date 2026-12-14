@@ -180,6 +180,7 @@ type Config struct {
 	FarmanAutonomousTimeoutSec *int
 	FarmanResultWaitSec *int
 	FarmanOutputPageBytes *int
+	FarmanJobOutputCaptureBytesValue *int
 
 	// MetricsToken guards the Prometheus /metrics endpoint. When empty (default)
 	// the endpoint is disabled; when set, scrapers must send it as a bearer token.
@@ -410,9 +411,10 @@ func Load() (*Config, error) {
 		OIDCShowButton:    os.Getenv("RMM_OIDC_SHOW_BUTTON") != "false",
 	}
 	for _, option := range []struct{ key string; max int; dst **int }{
-		{"FARMAN_AUTONOMOUS_TIMEOUT_CAP_SECONDS", 86400, &c.FarmanAutonomousTimeoutSec},
+		{"FARMAN_AUTONOMOUS_TIMEOUT_CAP_SECONDS", 0, &c.FarmanAutonomousTimeoutSec},
 		{"FARMAN_RESULT_WAIT_SECONDS", 86400, &c.FarmanResultWaitSec},
 		{"FARMAN_OUTPUT_PAGE_BYTES", 2 << 20, &c.FarmanOutputPageBytes},
+		{"FARMAN_JOB_OUTPUT_CAPTURE_BYTES", 0, &c.FarmanJobOutputCaptureBytesValue},
 	} {
 		v, err := parseFarmanOperationalOption(os.Getenv(option.key), option.max)
 		if err != nil { return nil, fmt.Errorf("%s: %w", option.key, err) }

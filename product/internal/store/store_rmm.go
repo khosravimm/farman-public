@@ -422,6 +422,13 @@ func (s *Store) ReplaceUserScopes(ctx context.Context, userID string, scopes []m
 		return err
 	}
 	defer tx.Rollback(ctx)
+	// Serialize scope replacement against L4's final dispatch boundary. A
+	// direct command that has not yet crossed that boundary must observe a
+	// completed scope revocation; a scope change that arrives after send began
+	// waits until the non-blocking send linearization point has finished.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('user-scope:' || $1))`, userID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM user_scopes WHERE user_id=$1`, userID); err != nil {
 		return err
 	}
