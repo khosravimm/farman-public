@@ -142,6 +142,7 @@ func (in proposedTaskArgs) task(tc ToolContext) (*models.Task, error) {
 		return nil, fmt.Errorf("unsupported shell %q", in.Shell)
 	}
 	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
+	if timeoutSec == 0 { return nil, fmt.Errorf("timeout_sec must be at least 5 seconds for scheduled tasks") }
 	if err := models.ValidateJobTimeout(timeoutSec); err != nil {
 		return nil, err
 	}

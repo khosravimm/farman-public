@@ -395,6 +395,10 @@ func (s *Server) runLibraryScript(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "script_id required")
 		return
 	}
+	if in.TimeoutSec.Set && in.TimeoutSec.Value == 0 {
+		writeErr(w, http.StatusBadRequest, "timeout_sec must be at least 5 seconds for library script runs")
+		return
+	}
 	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
 	sc, err := s.store.GetScript(r.Context(), in.ScriptID)
 	if err != nil {

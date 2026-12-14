@@ -15,7 +15,7 @@ import (
 // implementation rather than creating a new execution path.
 var farmanWorkspaceListTool = Tool{Type:"function", Function:FunctionDef{
  Name:"list_workspace_files",
- Description:"List only names and kinds of entries in an owner-configured, dedicated file workspace on one device. Relative path defaults to .; limit 1–32. Requires devices.view, devices.files and channel-specific query autonomy. No contents, writes, unrestricted filesystem access, or approval fallback.",
+ Description:"List only names and kinds of entries in an owner-configured, metadata workspace on one device. The approved-action workspace is configured separately. An empty listing cannot verify a create or delete there. Relative path defaults to .; limit 1–32. Requires devices.view, devices.files and channel-specific query autonomy. No contents, writes, unrestricted filesystem access, or approval fallback.",
  Parameters:json.RawMessage(`{"type":"object","properties":{"agent_id":{"type":"string","minLength":1,"description":"target device id"},"path":{"type":"string","minLength":1,"maxLength":512,"description":"portable relative directory path; defaults to ."},"limit":{"type":"integer","minimum":1,"maximum":32,"description":"maximum number of entries; defaults to 20"}},"required":["agent_id"],"additionalProperties":false}`),
 }}
 

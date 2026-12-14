@@ -14,6 +14,7 @@ import (
 
 	"github.com/p1ngu/rmm/internal/config"
 	"github.com/p1ngu/rmm/internal/models"
+	workspace "github.com/p1ngu/rmm/internal/farmanworkspace"
 	"github.com/p1ngu/rmm/internal/protocol"
 	"github.com/p1ngu/rmm/internal/scriptvars"
 	"github.com/p1ngu/rmm/internal/store"
@@ -66,6 +67,10 @@ type l4RoutineDispatchStore interface {
 
 type l4IdentityDispatchStore interface {
 	WithL4IdentityDispatch(context.Context, *models.Job, store.L4IdentityDispatchBinding, func() bool, ...time.Time) (bool, error)
+}
+
+type l4DirectDispatchStore interface {
+	WithL4DirectDispatch(context.Context, *models.Job, store.L4DirectDispatchBinding, func() bool, ...time.Time) (bool, error)
 }
 
 // ReleaseNotifier tells people when a script's release for the AI was
@@ -266,7 +271,7 @@ func (s *Service) RunScriptWithParams(ctx context.Context, agentID string, sc *m
 // The caller has already checked the permission, the scope and, for a script,
 // the release. This re-checks the device and applies limits atomically.
 func (s *Service) StartAutonomous(ctx context.Context, j *models.Job, basis, releaseHash string, limits store.AutonomyLimits) (*models.Job, error) {
-	return s.startAutonomous(ctx, j, basis, releaseHash, limits, nil, nil)
+	return s.startAutonomous(ctx, j, basis, releaseHash, limits, nil, nil, nil)
 }
 
 // StartL4IdentityObservation adds an extra scoped grant check to the existing
@@ -274,18 +279,24 @@ func (s *Service) StartAutonomous(ctx context.Context, j *models.Job, basis, rel
 // verified native authorization and endpoint environment. No external route
 // is added by this method; it must never be used to execute a routine.
 func (s *Service) StartL4IdentityObservation(ctx context.Context, j *models.Job, basis string, limits store.AutonomyLimits, binding store.L4IdentityDispatchBinding) (*models.Job, error) {
-	return s.startAutonomous(ctx, j, basis, "", limits, &binding, nil)
+	return s.startAutonomous(ctx, j, basis, "", limits, &binding, nil, nil)
 }
 
 // StartL4ReleasedRoutine preserves native release checks and adds an exact L4 grant.
 func (s *Service) StartL4ReleasedRoutine(ctx context.Context,j *models.Job,basis string,limits store.AutonomyLimits,binding store.L4RoutineDispatchBinding)(*models.Job,error) {
-	return s.startAutonomous(ctx,j,basis,binding.ReleaseHash,limits,nil,&binding)
+	return s.startAutonomous(ctx,j,basis,binding.ReleaseHash,limits,nil,&binding,nil)
 }
 
-func (s *Service) startAutonomous(ctx context.Context, j *models.Job, basis, releaseHash string, limits store.AutonomyLimits, binding *store.L4IdentityDispatchBinding, routine *store.L4RoutineDispatchBinding) (*models.Job, error) {
+// StartL4Direct dispatches novel MCP-authored script content only when the
+// exact client+principal+device grant survives the final dispatch check.
+func (s *Service) StartL4Direct(ctx context.Context,j *models.Job,basis string,limits store.AutonomyLimits,binding store.L4DirectDispatchBinding)(*models.Job,error) {
+	return s.startAutonomous(ctx,j,basis,"",limits,nil,nil,&binding)
+}
+
+func (s *Service) startAutonomous(ctx context.Context, j *models.Job, basis, releaseHash string, limits store.AutonomyLimits, binding *store.L4IdentityDispatchBinding, routine *store.L4RoutineDispatchBinding, direct *store.L4DirectDispatchBinding) (*models.Job, error) {
 	var routineStore l4RoutineDispatchStore
 	if routine != nil {
-		if binding != nil || releaseHash != routine.ReleaseHash { return nil, fmt.Errorf("invalid L4 dispatch binding") }
+		if binding != nil || direct != nil || releaseHash != routine.ReleaseHash { return nil, fmt.Errorf("invalid L4 dispatch binding") }
 		if err := store.ValidateL4RoutineJob(j,*routine);err!=nil{return nil,err}
 		var ok bool
 		routineStore,ok=s.store.(l4RoutineDispatchStore)
@@ -293,10 +304,18 @@ func (s *Service) startAutonomous(ctx context.Context, j *models.Job, basis, rel
 	}
 	var l4Store l4IdentityDispatchStore
 	if binding != nil {
+		if direct != nil { return nil, fmt.Errorf("invalid L4 dispatch binding") }
 		if err := store.ValidateL4IdentityJob(j, *binding); err != nil { return nil, err }
 		var ok bool
 		l4Store, ok = s.store.(l4IdentityDispatchStore)
 		if !ok { return nil, fmt.Errorf("L4 identity dispatch unavailable") }
+	}
+	var directStore l4DirectDispatchStore
+	if direct != nil {
+		if err := store.ValidateL4DirectJob(j, *direct); err != nil { return nil, err }
+		var ok bool
+		directStore, ok = s.store.(l4DirectDispatchStore)
+		if !ok { return nil, fmt.Errorf("L4 direct dispatch unavailable") }
 	}
 	as, ok := s.store.(AutonomyStore)
 	if !ok {
@@ -333,23 +352,52 @@ func (s *Service) startAutonomous(ctx context.Context, j *models.Job, basis, rel
 				return nil, err
 			}
 		}
+	case models.AutonomyDirect:
+		switch j.Type {
+		case models.JobRunScript:
+			if j.ScriptID != nil || len(j.Params) != 0 || len(j.Variables) != 0 {
+				return nil, fmt.Errorf("an L4 direct script must be ad hoc")
+			}
+			if err := agentCanRunShell(a, j.Shell); err != nil { return nil, err }
+		case protocol.JobTypeWorkspaceAction:
+			if j.Shell != "" || j.ScriptID != nil || len(j.Params) != 0 || len(j.Variables) != 0 ||
+				!supportsFarmanWorkspaceAction(a.Version) {
+				return nil, fmt.Errorf("L4 native workspace action unsupported on this agent")
+			}
+			var action workspace.Action
+			if json.Unmarshal([]byte(j.Script), &action) != nil || workspace.ValidateAction(action) != nil {
+				return nil, fmt.Errorf("invalid L4 native workspace action")
+			}
+		default:
+			return nil, fmt.Errorf("unsupported L4 direct job type")
+		}
 	default:
 		return nil, fmt.Errorf("unknown autonomy %q", j.Autonomy)
 	}
-	timeout, err := models.NormalizeJobTimeout(j.TimeoutSec)
-	if err != nil {
-		return nil, err
-	}
 	cap := s.cfg.AutonomousTimeoutCapSeconds()
+	captureBytes := s.cfg.FarmanJobOutputCaptureBytes()
 	var operational *settings.FarmanResolvedOperational
 	if reader,ok:=s.store.(settings.FarmanOperationalReader);ok{
 		resolved,err:=settings.FarmanOperationalForDevice(ctx,reader,s.cfg,a)
 		if err!=nil{return nil,fmt.Errorf("operational settings unavailable: %w",err)}
 		cap=resolved.Limits.AutonomousTimeoutCapSeconds
+		captureBytes=resolved.Limits.JobOutputCaptureBytes
 		operational=&resolved
 	}
-	if cap > 0 && timeout > cap {
-		return nil, fmt.Errorf("autonomous jobs may not exceed configured %d seconds", cap)
+	// Direct L4 uses zero intentionally when the effective policy is Unlimited.
+	// Legacy autonomous callers that omit a timeout keep the historical default.
+	timeout := j.TimeoutSec
+	if timeout==0 && !(j.Autonomy==models.AutonomyDirect && cap==0){
+		timeout=models.DefaultJobTimeoutSec
+	}
+	if timeout!=0 {
+		if err:=models.ValidateJobTimeout(timeout);err!=nil{return nil,err}
+	}
+	if cap > 0 && (timeout==0 || timeout > cap) {
+		return nil, fmt.Errorf("autonomous job timeout exceeds configured %d seconds", cap)
+	}
+	if (timeout==0 || timeout>86400 || captureBytes!=(1<<20)) && !models.SupportsFarmanOperationalRuntime(a.Version) {
+		return nil, fmt.Errorf("configured timeout/capture policy requires Farman agent %s", models.FarmanOperationalRuntimeAgentVersion)
 	}
 	j.TimeoutSec = timeout
 	j.Status = models.JobPending
@@ -368,6 +416,11 @@ func (s *Service) startAutonomous(ctx context.Context, j *models.Job, basis, rel
 	if routine != nil {
 		detail["l4_grant_id"] = routine.GrantID
 		detail["l4_environment"] = routine.Scope.Environment
+	}
+	if direct != nil {
+		detail["l4_grant_id"] = direct.GrantID
+		detail["l4_environment"] = direct.Scope.Environment
+		detail["l4_client_id"] = direct.ClientID
 	}
 	if created.ScriptID != nil {
 		detail["script_id"] = *created.ScriptID
@@ -388,7 +441,7 @@ func (s *Service) startAutonomous(ctx context.Context, j *models.Job, basis, rel
 	// An autonomous job runs now or not at all. Left pending for a device that
 	// is offline, it would run whenever the device came back — after autonomy
 	// was paused, or the release withdrawn, perhaps hours later.
-	msg := protocol.JobMsg{JobID: created.ID, Type: created.Type, Shell: created.Shell, Script: created.Script, TimeoutSec: created.TimeoutSec, Params: created.Params, ExpiresAt: time.Now().Add(AutonomousDispatchWindow)}
+	msg := protocol.JobMsg{JobID: created.ID, Type: created.Type, Shell: created.Shell, Script: created.Script, TimeoutSec: created.TimeoutSec, UnlimitedTimeout: created.TimeoutSec==0, OutputCaptureBytes: &captureBytes, Params: created.Params, ExpiresAt: time.Now().Add(AutonomousDispatchWindow)}
 	revision, err := s.attachVars(ctx, &msg, created)
 	if err != nil {
 		_, _ = s.store.FinalizeInFlightJob(ctx, created.ID, models.JobFailed, 2, "", err.Error())
@@ -402,6 +455,8 @@ func (s *Service) startAutonomous(ctx context.Context, j *models.Job, basis, rel
 		sent, dispatchErr = l4Store.WithL4IdentityDispatch(ctx, created, *binding, send, revision)
 	} else if routine != nil {
 		sent, dispatchErr = routineStore.WithL4RoutineDispatch(ctx, created, *routine, send, revision)
+	} else if direct != nil {
+		sent, dispatchErr = directStore.WithL4DirectDispatch(ctx, created, *direct, send, revision)
 	} else {
 		sent, dispatchErr = as.WithAutonomousDispatch(ctx, created, releaseHash, send, revision)
 	}
@@ -995,7 +1050,24 @@ func (s *Service) dispatch(ctx context.Context, j *models.Job) {
 			}
 		}
 	}
-	msg := protocol.JobMsg{JobID: j.ID, Type: j.Type, Shell: j.Shell, Script: j.Script, TimeoutSec: j.TimeoutSec, Params: j.Params}
+	a, err := s.store.GetAgent(ctx,j.AgentID)
+	if err != nil { return }
+	captureBytes := s.cfg.FarmanJobOutputCaptureBytes()
+	if reader,ok:=s.store.(settings.FarmanOperationalReader);ok{
+		resolved,e:=settings.FarmanOperationalForDevice(ctx,reader,s.cfg,a)
+		if e!=nil {
+			if j.Status==models.JobPending{_,_=s.store.FinalizeInFlightJob(ctx,j.ID,models.JobFailed,2,"","operational settings unavailable")}
+			return
+		}
+		captureBytes=resolved.Limits.JobOutputCaptureBytes
+	}
+	wireTimeout := j.TimeoutSec
+	if wireTimeout==0 { wireTimeout=models.DefaultJobTimeoutSec }
+	if (wireTimeout>86400 || captureBytes!=(1<<20)) && !models.SupportsFarmanOperationalRuntime(a.Version) {
+		if j.Status==models.JobPending{_,_=s.store.FinalizeInFlightJob(ctx,j.ID,models.JobFailed,2,"",fmt.Sprintf("configured timeout/capture policy requires Farman agent %s",models.FarmanOperationalRuntimeAgentVersion))}
+		return
+	}
+	msg := protocol.JobMsg{JobID: j.ID, Type: j.Type, Shell: j.Shell, Script: j.Script, TimeoutSec: wireTimeout, UnlimitedTimeout:false, OutputCaptureBytes:&captureBytes, Params: j.Params}
 	revision, err := s.attachVars(ctx, &msg, j)
 	if err != nil {
 		if j.Status == models.JobSent {

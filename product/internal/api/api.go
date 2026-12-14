@@ -75,6 +75,7 @@ const (
 	scopeUserKey      ctxKey = "scopeUser"
 	permsKey          ctxKey = "permissions"
 	relayPrincipalKey ctxKey = "relayPrincipal"
+	mcpClientKey      ctxKey = "mcpClient"
 )
 
 // Server holds all HTTP dependencies.
@@ -207,7 +208,7 @@ func (s *Server) Router() http.Handler {
 			principal = "token:" + auth.Hash(token)
 		}
 		return mcpserver.Identity{
-			Actor: actorOf(r), ScopeUser: s.scopeUserID(r),
+			Actor: actorOf(r), ClientID: mcpClientIDOf(r), ScopeUser: s.scopeUserID(r),
 			Principal: principal, Permissions: permissionsOf(r),
 		}
 	}, func(authorization string) mcpserver.AuthorizeFunc {
@@ -225,7 +226,7 @@ func (s *Server) Router() http.Handler {
 			if !set[models.PermMCPUse] {
 				return mcpserver.Identity{}, errors.New("MCP permission revoked")
 			}
-			return mcpserver.Identity{Actor: identity.actor, ScopeUser: identity.scopeUser, Principal: "token:" + auth.Hash(token), Permissions: set}, nil
+			return mcpserver.Identity{Actor: identity.actor, ClientID: identity.clientID, ScopeUser: identity.scopeUser, Principal: "token:" + auth.Hash(token), Permissions: set}, nil
 		}
 	})
 	r.Group(func(r chi.Router) {
@@ -289,9 +290,12 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermDevicesView), s.requirePermission(models.PermSettingsManage), s.requirePermission(models.PermUsersManage)).Get("/devices/{id}/l4-environment", s.getFarmanL4Environment)
 		r.With(s.requirePermission(models.PermDevicesView), s.requirePermission(models.PermSettingsManage), s.requirePermission(models.PermUsersManage)).Put("/devices/{id}/l4-environment", s.setFarmanL4Environment)
 		r.With(s.requirePermission(models.PermDevicesView), s.requirePermission(models.PermSettingsManage), s.requirePermission(models.PermUsersManage)).Put("/devices/{id}/l4-enabled", s.setFarmanL4Enabled)
+		r.With(s.requirePermission(models.PermDevicesView), s.requirePermission(models.PermSettingsManage), s.requirePermission(models.PermUsersManage)).Get("/devices/{id}/l4-simple", s.getSimpleL4Device)
+		r.With(s.requirePermission(models.PermDevicesView), s.requirePermission(models.PermSettingsManage), s.requirePermission(models.PermUsersManage)).Put("/devices/{id}/l4-simple", s.putSimpleL4Device)
 		r.With(s.requirePermission(models.PermDevicesView), s.requirePermission(models.PermSettingsManage), s.requirePermission(models.PermUsersManage)).Post("/devices/{id}/l4-grants/{grantID}/revoke", s.revokeFarmanL4Grant)
 		r.With(s.requirePermission(models.PermDevicesView), s.requirePermission(models.PermSettingsManage), s.requirePermission(models.PermUsersManage)).Post("/devices/{id}/l4-grants/identity", s.issueFarmanL4IdentityGrant)
 		r.With(s.requirePermission(models.PermDevicesView), s.requirePermission(models.PermSettingsManage), s.requirePermission(models.PermUsersManage), s.requirePermission(models.PermScriptsView)).Post("/devices/{id}/l4-grants/routine", s.issueFarmanL4RoutineGrant)
+		r.With(s.requirePermission(models.PermDevicesView), s.requirePermission(models.PermSettingsManage), s.requirePermission(models.PermUsersManage), s.requirePermission(models.PermAPITokensManage), s.requirePermission(models.PermDevicesTerminal)).Post("/devices/{id}/l4-grants/direct", s.issueFarmanL4DirectGrant)
 		r.With(s.requirePermission(models.PermDevicesView)).Get("/devices/{id}/remote-capabilities", s.getRemoteCapabilities)
 		// What runs on this device: direct and policy-inherited (api_device_monitoring.go).
 		r.With(s.requirePermission(models.PermChecksView)).Get("/devices/{id}/checks", s.listDeviceChecks)
@@ -492,6 +496,8 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermAPITokensManage)).Post("/oauth-apps/{id}/approve", s.approveOAuthApp)
 		r.With(s.requirePermission(models.PermAPITokensManage)).Delete("/oauth-apps/{id}", s.revokeOAuthApp)
 		r.With(s.requirePermission(models.PermAPITokensManage)).Put("/config/mcp-oauth", s.updateMCPOAuthPolicy)
+		r.With(s.requirePermission(models.PermSettingsManage), s.requirePermission(models.PermUsersManage)).Get("/config/l4-simple-users", s.getSimpleL4Users)
+		r.With(s.requirePermission(models.PermSettingsManage), s.requirePermission(models.PermUsersManage)).Put("/config/l4-simple-users", s.putSimpleL4Users)
 		r.With(s.requirePermission(models.PermUsersManage)).Get("/users", s.listUsers)
 		r.With(s.requirePermission(models.PermUsersManage)).Post("/users", s.createUser)
 		r.With(s.requirePermission(models.PermUsersManage)).Patch("/users/{id}", s.updateUser)
@@ -525,7 +531,7 @@ func (s *Server) Router() http.Handler {
 // ---------- middleware & helpers ----------
 
 type authenticatedIdentity struct {
-	actor, role, scopeUser, relayPrincipal string
+	actor, role, scopeUser, relayPrincipal, clientID string
 }
 
 func (s *Server) authenticateToken(ctx context.Context, path, token string) (authenticatedIdentity, error) {
@@ -559,7 +565,7 @@ func (s *Server) authenticateToken(ctx context.Context, path, token string) (aut
 		}
 		return authenticatedIdentity{actor: "api", role: role, scopeUser: scopeUser, relayPrincipal: principal}, nil
 	}
-	if uid, role, ok, err := s.store.OAuthTokenPrincipal(ctx, hash, s.issuerBase()+"/mcp"); err != nil {
+	if uid, role, clientID, ok, err := s.store.OAuthTokenIdentity(ctx, hash, s.issuerBase()+"/mcp"); err != nil {
 		return authenticatedIdentity{}, err
 	} else if ok {
 		if !strings.HasPrefix(path, "/mcp") {
@@ -569,7 +575,7 @@ func (s *Server) authenticateToken(ctx context.Context, path, token string) (aut
 		if err != nil {
 			return authenticatedIdentity{}, err
 		}
-		return authenticatedIdentity{actor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid}, nil
+		return authenticatedIdentity{actor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid, clientID: clientID}, nil
 	}
 	return authenticatedIdentity{}, store.ErrNotFound
 }
@@ -612,6 +618,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		ctx = context.WithValue(ctx, scopeUserKey, identity.scopeUser)
 		ctx = context.WithValue(ctx, permsKey, permissionSet(perms))
 		ctx = context.WithValue(ctx, relayPrincipalKey, identity.relayPrincipal)
+		ctx = context.WithValue(ctx, mcpClientKey, identity.clientID)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -649,6 +656,13 @@ func hasPermission(r *http.Request, permission string) bool {
 		return v[permission]
 	}
 	return false
+}
+
+func mcpClientIDOf(r *http.Request) string {
+	if v, ok := r.Context().Value(mcpClientKey).(string); ok {
+		return v
+	}
+	return ""
 }
 
 func permissionsOf(r *http.Request) map[string]bool {

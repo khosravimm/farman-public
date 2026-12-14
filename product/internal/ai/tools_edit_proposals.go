@@ -380,6 +380,7 @@ func validateEditedObject(kind string, object map[string]any, fields map[string]
 			return err
 		}
 		if _, set := fields["timeout_sec"]; set {
+			if t.TimeoutSec == 0 { return fmt.Errorf("timeout_sec must be at least 5 seconds for scheduled tasks") }
 			if err := models.ValidateJobTimeout(t.TimeoutSec); err != nil {
 				return err
 			}

@@ -25,9 +25,9 @@ func TestJobExecutionTimeout(t *testing.T) {
 		{5, 5 * time.Second},            // min bound
 		{600, 10 * time.Minute},         // default
 		{7200, 2 * time.Hour},           // long backup
-		{86400, 24 * time.Hour},         // max bound
-		{86401, 10 * time.Minute},       // above max bound
-		{math.MaxInt, 10 * time.Minute}, // overflow guard
+		{86400, 24 * time.Hour},         // former ceiling remains a normal finite value
+		{86401, 86401 * time.Second},     // no product hard ceiling
+		{math.MaxInt, time.Duration(math.MaxInt64)}, // representation guard only
 	}
 	for _, tc := range cases {
 		if got := jobExecutionTimeout(tc.in); got != tc.want {
@@ -190,13 +190,15 @@ func TestRunScriptCapsVerboseOutput(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not available")
 	}
-	n := maxJobCaptureBytes + maxJobOutput
-	code, stdout, stderr := runScriptCtxEnvSecrets(context.Background(), "bash", fmt.Sprintf("head -c %d /dev/zero | tr '\\0' a; echo err >&2", n), nil, nil)
+	limit := 64 << 10
+	ctx := withJobOutputCapture(context.Background(), &limit)
+	n := limit * 3
+	code, stdout, stderr := runScriptCtxEnvSecrets(ctx, "bash", fmt.Sprintf("head -c %d /dev/zero | tr '\\0' a; echo err >&2", n), nil, nil)
 	if code != 0 || stderr != "err\n" {
 		t.Fatalf("exit %d stderr %q", code, stderr)
 	}
-	if len(stdout) > maxJobOutput+len(truncatedMark) || !strings.HasSuffix(stdout, truncatedMark) {
-		t.Fatalf("stdout is %d bytes (suffix %q), want at most %d and marked", len(stdout), stdout[max(0, len(stdout)-20):], maxJobOutput+len(truncatedMark))
+	if len(stdout) > limit+len(truncatedMark) || !strings.HasSuffix(stdout, truncatedMark) {
+		t.Fatalf("stdout is %d bytes (suffix %q), want at most %d and marked", len(stdout), stdout[max(0, len(stdout)-20):], limit+len(truncatedMark))
 	}
 }
 

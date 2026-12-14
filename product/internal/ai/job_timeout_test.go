@@ -65,9 +65,14 @@ func TestProposedTaskArgsTimeoutValidation(t *testing.T) {
 		}
 	}
 
-	// An explicit null, 0, out-of-range value or a second key is refused, not
+	for _, field := range []string{`,"timeout_sec":0`, `,"TIMEOUT_SEC":0`} {
+		in, err := decode(field)
+		if err == nil { _, err = in.task(tc) }
+		if err == nil { t.Errorf("zero scheduled timeout accepted: %s", field) }
+	}
+	// An explicit null, invalid finite value or a second key is refused, not
 	// turned into the default.
-	for _, field := range []string{`,"timeout_sec":null`, `,"timeout_sec":0`, `,"timeout_sec":-1`, `,"timeout_sec":4`, `,"timeout_sec":86401`, `,"timeout_sec":"600"`, `,"TIMEOUT_SEC":0`, `,"timeout_sec":60,"TIMEOUT_SEC":86400`} {
+	for _, field := range []string{`,"timeout_sec":null`, `,"timeout_sec":-1`, `,"timeout_sec":4`, `,"timeout_sec":"600"`, `,"timeout_sec":60,"TIMEOUT_SEC":86400`} {
 		if _, err := decode(field); err == nil {
 			t.Errorf("proposedTaskArgs%s decoded without error", field)
 		}
@@ -129,7 +134,7 @@ func TestValidateEditedTaskTimeout(t *testing.T) {
 		t.Fatalf("valid timeout_sec edit rejected: %v", err)
 	}
 
-	for _, raw := range []string{`0`, `null`, `-1`, `4`, `86401`} {
+	for _, raw := range []string{`0`, `null`, `-1`, `4`} {
 		if err := validateEditedObject(models.EditTask, baseObj, map[string]json.RawMessage{
 			"timeout_sec": json.RawMessage(raw),
 		}); err == nil {
@@ -153,7 +158,6 @@ func TestRunPreapprovedActionInvalidTimeoutRejected(t *testing.T) {
 		`,"timeout_sec":0`,
 		`,"timeout_sec":-1`,
 		`,"timeout_sec":4`,
-		`,"timeout_sec":86401`,
 		`,"timeout_sec":"600"`,
 		`,"TIMEOUT_SEC":0`,
 		`,"timeout_sec":60,"TIMEOUT_SEC":7200`,

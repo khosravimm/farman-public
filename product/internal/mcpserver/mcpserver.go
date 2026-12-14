@@ -30,6 +30,7 @@ const sessionTimeout = 15 * time.Minute
 // Identity is the current authorization state of an MCP credential.
 type Identity struct {
 	Actor       string
+	ClientID    string
 	ScopeUser   string
 	Principal   string
 	Permissions map[string]bool
@@ -90,6 +91,9 @@ func buildServer(st *store.Store, js *jobs.Service, ps *patches.Service, cfg *co
 
 	for _, t := range ai.ToolsForPermissions(identity.Permissions) {
 		def := t // capture per iteration
+		if def.Function.Name == "execute_l4" && identity.ClientID == "" {
+			continue
+		}
 		tool := &mcp.Tool{
 			Name:        def.Function.Name,
 			Description: def.Function.Description,
@@ -103,7 +107,13 @@ func buildServer(st *store.Store, js *jobs.Service, ps *patches.Service, cfg *co
 					IsError: true,
 				}, nil
 			}
-			tc := ai.ToolContext{Store: st, Jobs: js, Patches: ps, Config: cfg, PublicURL: cfg.ConsoleAPIBase(), Actor: "mcp:" + current.Actor, ScopeUserID: current.ScopeUser, Permissions: current.Permissions, Channel: ai.ChannelMCP}
+			if def.Function.Name == "execute_l4" && (current.ClientID == "" || current.ClientID != identity.ClientID) {
+				return &mcp.CallToolResult{
+					Content: []mcp.Content{&mcp.TextContent{Text: `{"error":"MCP client identity changed or is unavailable"}`}},
+					IsError: true,
+				}, nil
+			}
+			tc := ai.ToolContext{Store: st, Jobs: js, Patches: ps, Config: cfg, PublicURL: cfg.ConsoleAPIBase(), Actor: "mcp:" + current.Actor, ClientID: current.ClientID, ScopeUserID: current.ScopeUser, Permissions: current.Permissions, Channel: ai.ChannelMCP}
 			res := ai.Execute(ctx, tc, def.Function.Name, req.Params.Arguments)
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{&mcp.TextContent{Text: res.Output}},

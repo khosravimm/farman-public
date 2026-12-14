@@ -169,10 +169,15 @@ type JobMsg struct {
 	Type      string    `json:"type"`
 	Shell     string    `json:"shell"`
 	Script    string    `json:"script"`
-	// TimeoutSec is the maximum execution time in seconds for this job (5..86400).
-	// Agents that predate this field ignore it and keep their 10-minute default;
-	// updated agents enforce it and fall back to 10 minutes when 0 or out of range.
+	// TimeoutSec is the finite execution deadline in seconds. UnlimitedTimeout
+	// is explicit so a new agent can still distinguish an old server that omitted
+	// timeout_sec from a new server intentionally requesting no deadline.
 	TimeoutSec int `json:"timeout_sec,omitempty"`
+	UnlimitedTimeout bool `json:"unlimited_timeout,omitempty"`
+	// OutputCaptureBytes is present when the server resolved a Device/Group
+	// capture policy. Pointer nil preserves the legacy 1 MiB behavior; value 0
+	// means unlimited and a positive value is the per-stream byte limit.
+	OutputCaptureBytes *int `json:"output_capture_bytes,omitempty"`
 	// Params are a released library script's declared parameters. The agent
 	// passes each one as an OPENRMM_PARAM_<NAME> environment variable and never
 	// splices it into the script text. Agents before 0.10.0 ignore them, which

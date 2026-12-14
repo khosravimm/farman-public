@@ -530,17 +530,30 @@ var runJobScriptVars = runScriptCtxEnvSecrets
 var jobTimeout = jobExecutionTimeout
 
 func jobExecutionTimeout(timeoutSec int) time.Duration {
-	if timeoutSec < 5 || timeoutSec > 86400 {
-		// Older servers did not send a timeout. Keep the historical 10-minute
-		// limit while bounding malformed values from a compromised controller.
+	if timeoutSec < 5 {
+		// An older server omitted the field. Unlimited is never inferred from
+		// omission; it requires JobMsg.UnlimitedTimeout from a new server.
 		return 10 * time.Minute
+	}
+	// time.Duration is the only representation boundary. Values beyond it are
+	// effectively the longest finite deadline the runtime can represent.
+	maxSeconds := int64(math.MaxInt64 / int64(time.Second))
+	if int64(timeoutSec) > maxSeconds {
+		return time.Duration(math.MaxInt64)
 	}
 	return time.Duration(timeoutSec) * time.Second
 }
 
 func (a *agent) runJob(job protocol.JobMsg) {
 	timeout := jobTimeout(job.TimeoutSec)
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if job.UnlimitedTimeout {
+		ctx, cancel = context.WithCancel(context.Background())
+	} else {
+		ctx, cancel = context.WithTimeout(context.Background(), timeout)
+	}
+	ctx = withJobOutputCapture(ctx, job.OutputCaptureBytes)
 	// Claiming the id in running and checking it happen under one lock, so two
 	// copies of the same job arriving together cannot both start.
 	a.mu.Lock()
@@ -598,7 +611,11 @@ func (a *agent) runJob(job protocol.JobMsg) {
 			}
 		}
 	default:
-		log.Printf("running job %s (%s, timeout %s)", job.JobID, job.Shell, timeout)
+		if job.UnlimitedTimeout {
+			log.Printf("running job %s (%s, timeout unlimited)", job.JobID, job.Shell)
+		} else {
+			log.Printf("running job %s (%s, timeout %s)", job.JobID, job.Shell, timeout)
+		}
 		exitCode, stdout, stderr = runJobScript(ctx, job.Shell, job.Script)
 	}
 	switch ctx.Err() {
@@ -1350,6 +1367,24 @@ func writeTempScript(script, extension string) (string, func(), error) {
 	return f.Name(), cleanup, nil
 }
 
+type jobOutputCaptureContextKey struct{}
+
+const legacyJobOutputCaptureBytes = 1 << 20
+
+func withJobOutputCapture(ctx context.Context, configured *int) context.Context {
+	if configured == nil {
+		return context.WithValue(ctx, jobOutputCaptureContextKey{}, legacyJobOutputCaptureBytes)
+	}
+	return context.WithValue(ctx, jobOutputCaptureContextKey{}, *configured)
+}
+
+func jobOutputCaptureLimit(ctx context.Context) int {
+	if n, ok := ctx.Value(jobOutputCaptureContextKey{}).(int); ok && n >= 0 {
+		return n
+	}
+	return legacyJobOutputCaptureBytes
+}
+
 // runScriptCtx runs a script under the given context; canceling the context
 // (timeout or operator cancel) kills the process — and on Windows its whole
 // child tree (taskkill /T), so a stuck downloader/installer dies too.
@@ -1424,8 +1459,9 @@ func runScriptCtxEnvSecrets(ctx context.Context, shell, script string, extraEnv,
 	// A process the script leaves in the background can hold its output open
 	// after the script itself has exited. Stop waiting for it shortly after.
 	cmd.WaitDelay = scriptOutputWait
-	stdout := &limitedBuffer{limit: maxJobCaptureBytes}
-	stderr := &limitedBuffer{limit: maxJobCaptureBytes}
+	captureLimit := jobOutputCaptureLimit(ctx)
+	stdout := &limitedBuffer{limit: captureLimit}
+	stderr := &limitedBuffer{limit: captureLimit}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	err := cmd.Run()
@@ -1471,7 +1507,6 @@ func capturedOutput(shell string, b *limitedBuffer, secretValues []string) strin
 		// one with it. It is the end of output that was cut short anyway.
 		text = dropTail(text, longestSecret(secretValues))
 	}
-	text = truncateRunes(text, maxJobOutput)
 	if b.truncated && !strings.HasSuffix(text, truncatedMark) {
 		text += truncatedMark
 	}
@@ -1486,16 +1521,6 @@ func longestSecret(secretValues []string) int {
 	return n
 }
 
-const (
-	// maxJobOutput bounds stdout/stderr kept per job (1 MiB each).
-	maxJobOutput = 1 << 20
-	// maxJobCaptureBytes bounds what a running script's output may hold in
-	// memory. Output was capped only after the script exited, and a verbose
-	// script running for hours could exhaust the agent's memory first. Four
-	// times the kept size leaves room for decoding and redaction to shrink it.
-	maxJobCaptureBytes = 4 * maxJobOutput
-)
-
 // limitedBuffer keeps the first limit bytes written to it and drops the rest,
 // while still accepting every write so the script never blocks on a full pipe.
 type limitedBuffer struct {
@@ -1505,6 +1530,9 @@ type limitedBuffer struct {
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.limit == 0 {
+		return b.buf.Write(p)
+	}
 	if room := b.limit - b.buf.Len(); room < len(p) {
 		b.truncated = true
 		if room > 0 {

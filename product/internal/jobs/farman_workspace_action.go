@@ -15,7 +15,7 @@ import (
 const farmanWorkspaceActionVersion = "0.13.3-farman.4"
 
 func supportsFarmanWorkspaceAction(version string) bool {
- return version == farmanWorkspaceActionVersion || version == "0.13.3-farman.5" || version == models.FarmanPagedQueryAgentVersion
+ return version == farmanWorkspaceActionVersion || version == "0.13.3-farman.5" || version == models.FarmanPagedQueryAgentVersion || version == models.FarmanOperationalRuntimeAgentVersion
 }
 
 func (s *Service) ProposeWorkspaceAction(ctx context.Context, agentID string, action workspace.Action, createdBy string) (*models.Job,error) {

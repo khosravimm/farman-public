@@ -232,7 +232,7 @@ function JobTimeoutField({ value, onChange, className }) {
   return (
     <Field label={t('jobs.timeoutLabel')} hint={t('jobs.timeoutHint')} className={className}>
       <div className="flex items-center gap-2">
-        <Input type="number" min="5" max="86400" step="1" aria-label={t('jobs.timeoutLabel')} aria-invalid={!ok} value={value} onChange={(e) => onChange(e.target.value)} className={cx('w-32', !ok && 'border-bad')} />
+        <Input type="number" min="5" step="1" aria-label={t('jobs.timeoutLabel')} aria-invalid={!ok} value={value} onChange={(e) => onChange(e.target.value)} className={cx('w-32', !ok && 'border-bad')} />
         {ok && <span className="text-[12px] text-faint tabular">{fmtDuration(Number(value))}</span>}
       </div>
     </Field>

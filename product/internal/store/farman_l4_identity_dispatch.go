@@ -41,7 +41,7 @@ func (s *Store) WithL4IdentityDispatch(ctx context.Context, j *models.Job, b L4I
 	if err := ValidateL4IdentityJob(j, b); err != nil {
 		return false, err
 	}
-	return s.withAutonomousDispatch(ctx, j, "", send, &b, nil, scopeRevision...)
+	return s.withAutonomousDispatch(ctx, j, "", send, &b, nil, nil, scopeRevision...)
 }
 
 func lockL4IdentityGrant(ctx context.Context, tx pgx.Tx, b L4IdentityDispatchBinding) error {

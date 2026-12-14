@@ -32,7 +32,7 @@ func ValidateL4RoutineJob(j *models.Job, b L4RoutineDispatchBinding) error {
 
 func (s *Store) WithL4RoutineDispatch(ctx context.Context,j *models.Job,b L4RoutineDispatchBinding,send func()bool,scopeRevision ...time.Time)(bool,error) {
 	if err:=ValidateL4RoutineJob(j,b);err!=nil{return false,err}
-	return s.withAutonomousDispatch(ctx,j,b.ReleaseHash,send,nil,&b,scopeRevision...)
+	return s.withAutonomousDispatch(ctx,j,b.ReleaseHash,send,nil,&b,nil,scopeRevision...)
 }
 
 func lockL4RoutineGrant(ctx context.Context,tx pgx.Tx,b L4RoutineDispatchBinding) error {

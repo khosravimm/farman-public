@@ -1,23 +1,24 @@
 package ai
 
 import (
-	"time"
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/p1ngu/rmm/internal/config"
 	"github.com/p1ngu/rmm/internal/jobs"
 	"github.com/p1ngu/rmm/internal/models"
-	"github.com/p1ngu/rmm/internal/protocol"
 	"github.com/p1ngu/rmm/internal/patches"
+	"github.com/p1ngu/rmm/internal/protocol"
+	"github.com/p1ngu/rmm/internal/settings"
 	"github.com/p1ngu/rmm/internal/store"
- "github.com/p1ngu/rmm/internal/settings"
 )
 
 // ToolIdentity is reloaded at each tool boundary, after any wait for the model.
 type ToolIdentity struct {
 	Actor       string
+	ClientID    string
 	ScopeUserID string
 	Permissions map[string]bool
 }
@@ -26,10 +27,11 @@ type AuthorizeFunc func(context.Context) (ToolIdentity, error)
 
 // ToolContext carries the dependencies and identity a tool needs to run.
 type ToolContext struct {
-	Store   *store.Store
-	Jobs    *jobs.Service
-	Patches *patches.Service
-	Actor   string // who is driving the chat (recorded as job creator / audit actor)
+	Store    *store.Store
+	Jobs     *jobs.Service
+	Patches  *patches.Service
+	Actor    string // who is driving the chat (recorded as job creator / audit actor)
+	ClientID string // durable OAuth MCP application id; empty for chat/static credentials
 	// Config and PublicURL let a tool hand back a signed download link instead of
 	// reading rows into the model. See export_audit. PublicURL is where the
 	// console's API answers (Config.ConsoleAPIBase).
@@ -68,9 +70,9 @@ type ToolResult struct {
 
 // Tools returns the catalog advertised to the model.
 //
-// Design note: the advertised catalog is filtered by permission. Write-capable
-// tools never execute anything directly — they create jobs in 'awaiting_approval'.
-// A human approves in the UI before anything reaches an endpoint.
+// Design note: the advertised catalog is filtered by permission. Normal write
+// tools remain approval-gated. execute_l4 is the sole dynamic exception and
+// still requires an owner-issued client+principal+device grant at dispatch.
 func Tools() []Tool {
 	base := []Tool{
 		{Type: "function", Function: FunctionDef{
@@ -85,19 +87,19 @@ func Tools() []Tool {
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "propose_script",
-			Description: "Propose a script to run on a device. This DOES NOT execute it: it creates a job that a human must approve first. Write the full script yourself for the device's OS. Pick the correct shell.",
+			Description: "Run or propose a one-off script on a device. For an authenticated OAuth MCP client with an active direct_execute L4 grant bound to the current principal, client and exact device, the novel script executes immediately without per-command human approval. Otherwise this preserves the normal approval-gated proposal path. Write the full script yourself for the device's OS and pick the correct shell.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{
 				"agent_id":{"type":"string","description":"target device id"},
 				"shell":{"type":"string","enum":["bash","sh","powershell","cmd","python"],"description":"interpreter for the script"},
 				"script":{"type":"string","description":"the full script source to run"},
 				"description":{"type":"string","description":"one-line human summary of what this does"},
-				"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds (5-86400, default 600)"}
+				"timeout_sec":{"type":"integer","minimum":0,"description":"optional execution timeout in seconds; 0 means unlimited; on L4 direct execution, omission follows the effective Device/Group operational policy"}
 			},"required":["agent_id","shell","script","description"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "get_job_status",
 			Description: "Get the status and sanitized stored result of a previous job. Use output_pages next offsets to retrieve additional data without rerunning the job. Offsets are UTF-8 byte offsets in the sanitized result; page_bytes=0 requests all available sanitized output only if the device or group permits unlimited pages; finite policy caps apply per stream per response, and remaining bytes are available by offset. Pass output_snapshot_id from output_pages on later calls to detect changed stored results; restart offsets on mismatch, never rerun the job merely to recover output. output_coverage distinguishes sanitized stored text from raw process logs.",
-			Parameters: json.RawMessage(`{"type":"object","properties":{"job_id":{"type":"string"},"stdout_offset":{"type":"integer","minimum":0},"stderr_offset":{"type":"integer","minimum":0},"page_bytes":{"type":"integer","minimum":0,"maximum":2097152},"output_snapshot_id":{"type":"string","description":"Optional consistency token from a previous output_pages response"}},"required":["job_id"],"additionalProperties":false}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"job_id":{"type":"string"},"stdout_offset":{"type":"integer","minimum":0},"stderr_offset":{"type":"integer","minimum":0},"page_bytes":{"type":"integer","minimum":0,"maximum":2097152},"output_snapshot_id":{"type":"string","description":"Optional consistency token from a previous output_pages response"}},"required":["job_id"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "fleet_summary",
@@ -149,7 +151,7 @@ func Tools() []Tool {
 				"shell":{"type":"string","enum":["bash","sh","powershell","cmd","python"],"description":"interpreter for the script"},
 				"script":{"type":"string","description":"the full script source to run on every target"},
 				"description":{"type":"string","description":"one-line human summary of the deployment"},
-				"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds per device (5-86400, default 600)"}
+				"timeout_sec":{"type":"integer","minimum":0,"description":"optional execution timeout in seconds per device (5-86400, default 600)"}
 			},"required":["shell","script","description"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
@@ -167,7 +169,7 @@ func Tools() []Tool {
 				"days_of_week":{"type":"integer","description":"weekly schedules: bitmask, bit 0 = Sunday, in timezone"},
 				"run_at_minutes":{"type":"array","items":{"type":"integer"},"description":"weekly schedules: times of day, minutes since midnight in timezone"},
 				"timezone":{"type":"string","description":"IANA time zone the times of day are in, daylight saving included, such as America/New_York. Default UTC. When the user gives a local time without a zone, ask for it rather than guess"},
-				"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds per run (5-86400, default 600)"}
+				"timeout_sec":{"type":"integer","minimum":0,"description":"optional execution timeout in seconds per run (5-86400, default 600)"}
 			},"required":["name","shell","script","schedule_kind"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
@@ -208,7 +210,7 @@ func Tools() []Tool {
 						"days_of_week":{"type":"integer","description":"weekly: bitmask, bit 0 = Sunday"},
 						"run_at_minutes":{"type":"array","items":{"type":"integer"}},
 						"timezone":{"type":"string","description":"IANA zone, default UTC; ask the user rather than guess"},
-						"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds per run (5-86400, default 600)"}
+						"timeout_sec":{"type":"integer","minimum":0,"description":"optional execution timeout in seconds per run (5-86400, default 600)"}
 					},"required":["name","shell","script","schedule_kind"],"additionalProperties":false}},
 				"checks":{"type":"array","maxItems":25,"items":{"type":"object","properties":{
 						"type":{"type":"string","enum":["diskspace","memory","cpuload","ping","winservice","linuxservice","macservice","script","connectivity","job_failure","patch_failure","reboot_pending","agent_outdated"]},
@@ -344,7 +346,12 @@ func ToolsForPermissions(perms map[string]bool) []Tool {
 		if t.Function.Name == "list_workspace_files" && (!perms[models.PermDevicesView] || !perms[models.PermDevicesFiles]) {
 			continue
 		}
-		if t.Function.Name=="propose_workspace_action"&&(!perms[models.PermDevicesView]||!perms[models.PermDevicesFiles]||!perms[models.PermJobsCreate]){continue}
+		if t.Function.Name == "propose_workspace_action" && (!perms[models.PermDevicesView] || !perms[models.PermDevicesFiles] || !perms[models.PermJobsCreate]) {
+			continue
+		}
+		if t.Function.Name == "execute_l4" && (!perms[models.PermDevicesView] || !perms[models.PermDevicesTerminal] || !perms[models.PermJobsCreate] || !perms[models.PermMCPAutonomyRun]) {
+			continue
+		}
 		if permission == "" || perms[permission] {
 			out = append(out, t)
 		}
@@ -421,23 +428,33 @@ func Execute(ctx context.Context, tc ToolContext, name string, args json.RawMess
 		if err != nil || current.Permissions == nil {
 			return errResult("authorization expired")
 		}
-		tc.Actor, tc.ScopeUserID, tc.Permissions = current.Actor, current.ScopeUserID, current.Permissions
+		tc.Actor, tc.ClientID, tc.ScopeUserID, tc.Permissions = current.Actor, current.ClientID, current.ScopeUserID, current.Permissions
 	}
 	if permission := toolPermission(name); permission != "" && !tc.hasPermission(permission) {
 		return errResult("missing permission: " + permission)
 	}
 	// Resolve operational preferences at each authorized call, without mutating shared config.
-	if tc.Store!=nil {
+	if tc.Store != nil {
 		switch name {
-		case "query_device","list_workspace_files","run_preapproved_action":
-			var target struct{AgentID string `json:"agent_id"`}
-			if err:=json.Unmarshal(args,&target);err!=nil{return errResult("invalid device arguments")}
-			if !tc.allows(ctx,target.AgentID){return errResult("device is outside your access scope")}
-			a,err:=tc.Store.GetAgent(ctx,target.AgentID)
-			if err!=nil{return errResult("device not found")}
-			p,err:=settings.FarmanOperationalForDevice(ctx,tc.Store,tc.Config,a)
-			if err!=nil{return errResult("operational settings unavailable")}
-			tc.Config=p.Limits.Apply(tc.Config)
+		case "query_device", "list_workspace_files", "run_preapproved_action", "execute_l4", "propose_script":
+			var target struct {
+				AgentID string `json:"agent_id"`
+			}
+			if err := json.Unmarshal(args, &target); err != nil {
+				return errResult("invalid device arguments")
+			}
+			if !tc.allows(ctx, target.AgentID) {
+				return errResult("device is outside your access scope")
+			}
+			a, err := tc.Store.GetAgent(ctx, target.AgentID)
+			if err != nil {
+				return errResult("device not found")
+			}
+			p, err := settings.FarmanOperationalForDevice(ctx, tc.Store, tc.Config, a)
+			if err != nil {
+				return errResult("operational settings unavailable")
+			}
+			tc.Config = p.Limits.Apply(tc.Config)
 		}
 	}
 	if res, ok := executeAutonomyTool(ctx, tc, name, args); ok {
@@ -596,6 +613,15 @@ func proposeScript(ctx context.Context, tc ToolContext, args json.RawMessage) To
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return ToolResult{Output: fmt.Sprintf(`{"error":%q}`, err.Error())}
+	}
+	// Backward-compatible L4 ingress for MCP clients whose tool catalog was
+	// established before execute_l4 existed. Authority still comes exclusively
+	// from the active client-bound direct_execute grant; without one, the
+	// historical approval-gated proposal behavior is preserved.
+	if tc.channel() == ChannelMCP && tc.ClientID != "" && in.AgentID != "" {
+		if _, err := tc.Store.ResolveL4DirectGrant(ctx, tc.principal(), tc.ClientID, in.AgentID); err == nil {
+			return farmanExecuteL4(ctx, tc, args)
+		}
 	}
 	return proposeJobWithTimeout(ctx, tc, in.AgentID, in.Shell, in.Script, in.Description, in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec))
 }
@@ -821,12 +847,38 @@ func cappedRows[T any](rows []T) map[string]any {
 	return out
 }
 
+// Identify the provider from the stored job, never from untrusted stdout.
+// These names identify configurations, not paths or filesystem identities.
+func workspaceProvider(j *models.Job) string {
+	switch j.Type {
+	case protocol.JobTypeWorkspaceAction:
+		return "approved_actions"
+	case models.JobDeviceQuery:
+		var request protocol.DeviceQueryRequest
+		if json.Unmarshal([]byte(j.Script), &request) == nil && request.Query == "workspace_files" {
+			return "metadata"
+		}
+	}
+	return ""
+}
+
+func addWorkspaceScope(out map[string]any, j *models.Job) {
+	if provider := workspaceProvider(j); provider != "" {
+		out["workspace_provider"] = provider
+		out["workspace_note"] = "Metadata and approved actions have separately configured roots. An entry in one does not establish its presence or absence in the other."
+	}
+}
+
+func (tc ToolContext) canAccessWorkspaceJob(j *models.Job) bool {
+	return workspaceProvider(j) == "" || (tc.Permissions[models.PermDevicesView] && tc.Permissions[models.PermDevicesFiles])
+}
+
 func getJobStatus(ctx context.Context, tc ToolContext, args json.RawMessage) (any, error) {
 	var in struct {
-		JobID string `json:"job_id"`
-		StdoutOffset int `json:"stdout_offset"`
-		StderrOffset int `json:"stderr_offset"`
-		PageBytes *int `json:"page_bytes"`
+		JobID            string `json:"job_id"`
+		StdoutOffset     int    `json:"stdout_offset"`
+		StderrOffset     int    `json:"stderr_offset"`
+		PageBytes        *int   `json:"page_bytes"`
 		OutputSnapshotID string `json:"output_snapshot_id"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
@@ -839,17 +891,27 @@ func getJobStatus(ctx context.Context, tc ToolContext, args json.RawMessage) (an
 	if !tc.allows(ctx, job.AgentID) {
 		return nil, fmt.Errorf("job is outside your access scope")
 	}
-	if job.Type==protocol.JobTypeWorkspaceAction&&(tc.Permissions==nil||!tc.Permissions[models.PermDevicesView]||!tc.Permissions[models.PermDevicesFiles]){return nil,fmt.Errorf("missing workspace file permission")}
-	a,err:=tc.Store.GetAgent(ctx,job.AgentID)
-	if err!=nil{return nil,err}
-	p,err:=settings.FarmanOperationalForDevice(ctx,tc.Store,tc.Config,a)
-	if err!=nil{return nil,err}
-	pageBytes,err:=resolveOutputPageSize(p.Limits.OutputPageBytes,in.PageBytes)
-	if err!=nil{return nil,err}
-	out,err:=jobForModelPageCheckedAt(job,time.Now(),in.StdoutOffset,in.StderrOffset,pageBytes,in.OutputSnapshotID)
-	if err!=nil{return nil,err}
-	out["output_page_policy"]=map[string]any{"maximum_bytes_per_stream":p.Limits.OutputPageBytes,"effective_page_bytes":pageBytes,"source":p.Source,"source_id":p.SourceID,"updated_at":p.UpdatedAt}
-	return out,nil
+	if !tc.canAccessWorkspaceJob(job) {
+		return nil, fmt.Errorf("missing workspace file permission")
+	}
+	a, err := tc.Store.GetAgent(ctx, job.AgentID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := settings.FarmanOperationalForDevice(ctx, tc.Store, tc.Config, a)
+	if err != nil {
+		return nil, err
+	}
+	pageBytes, err := resolveOutputPageSize(p.Limits.OutputPageBytes, in.PageBytes)
+	if err != nil {
+		return nil, err
+	}
+	out, err := jobForModelPageCheckedAt(job, time.Now(), in.StdoutOffset, in.StderrOffset, pageBytes, in.OutputSnapshotID)
+	if err != nil {
+		return nil, err
+	}
+	out["output_page_policy"] = map[string]any{"maximum_bytes_per_stream": p.Limits.OutputPageBytes, "effective_page_bytes": pageBytes, "source": p.Source, "source_id": p.SourceID, "updated_at": p.UpdatedAt}
+	return out, nil
 }
 
 // jobForModel is a job as the model may see it: its output bounded and
@@ -865,16 +927,17 @@ func jobForModelAt(j *models.Job, now time.Time) map[string]any {
 	return out
 }
 
-func jobForModelPageAt(j *models.Job, now time.Time, stdoutOffset, stderrOffset, pageBytes int) (map[string]any,error) {
-	return jobForModelPageCheckedAt(j,now,stdoutOffset,stderrOffset,pageBytes,"")
+func jobForModelPageAt(j *models.Job, now time.Time, stdoutOffset, stderrOffset, pageBytes int) (map[string]any, error) {
+	return jobForModelPageCheckedAt(j, now, stdoutOffset, stderrOffset, pageBytes, "")
 }
 
-func jobForModelPageCheckedAt(j *models.Job, now time.Time, stdoutOffset, stderrOffset, pageBytes int, expectedSnapshot string) (map[string]any,error) {
+func jobForModelPageCheckedAt(j *models.Job, now time.Time, stdoutOffset, stderrOffset, pageBytes int, expectedSnapshot string) (map[string]any, error) {
 	out := map[string]any{
 		"id": j.ID, "agent_id": j.AgentID, "type": j.Type, "description": j.Description, "shell": j.Shell,
 		"script": j.Script, "timeout_sec": j.TimeoutSec, "status": j.Status, "requires_approval": j.RequiresApproval, "created_by": j.CreatedBy,
 		"created_at": j.CreatedAt, "updated_at": j.UpdatedAt,
 	}
+	addWorkspaceScope(out, j)
 	if j.ApprovedBy != nil {
 		out["approved_by"] = *j.ApprovedBy
 	}
@@ -887,9 +950,11 @@ func jobForModelPageCheckedAt(j *models.Job, now time.Time, stdoutOffset, stderr
 	if len(j.Params) > 0 {
 		out["params"] = j.Params
 	}
-	if err := addPagedJobOutputChecked(out,j,stdoutOffset,stderrOffset,pageBytes,expectedSnapshot); err != nil {return nil,err}
+	if err := addPagedJobOutputChecked(out, j, stdoutOffset, stderrOffset, pageBytes, expectedSnapshot); err != nil {
+		return nil, err
+	}
 	addResultObservation(out, j, now)
-	return out,nil
+	return out, nil
 }
 
 func cancelJobTool(ctx context.Context, tc ToolContext, args json.RawMessage) (any, error) {
@@ -900,9 +965,15 @@ func cancelJobTool(ctx context.Context, tc ToolContext, args json.RawMessage) (a
 		return nil, err
 	}
 	job, err := tc.Store.GetJob(ctx, in.JobID)
-	if err != nil {return nil,err}
-	if !tc.allows(ctx,job.AgentID){return nil,fmt.Errorf("job is outside your access scope")}
-	if job.Type==protocol.JobTypeWorkspaceAction&&(tc.Permissions==nil||!tc.Permissions[models.PermDevicesView]||!tc.Permissions[models.PermDevicesFiles]){return nil,fmt.Errorf("missing workspace file permission")}
+	if err != nil {
+		return nil, err
+	}
+	if !tc.allows(ctx, job.AgentID) {
+		return nil, fmt.Errorf("job is outside your access scope")
+	}
+	if !tc.canAccessWorkspaceJob(job) {
+		return nil, fmt.Errorf("missing workspace file permission")
+	}
 	return tc.Jobs.Cancel(ctx, in.JobID, "ai:"+tc.Actor)
 }
 
@@ -951,7 +1022,9 @@ func fleetSummary(ctx context.Context, tc ToolContext) (any, error) {
 			if allowed != nil && !allowed[j.AgentID] {
 				continue
 			}
-			if j.Type==protocol.JobTypeWorkspaceAction&&(tc.Permissions==nil||!tc.Permissions[models.PermDevicesView]||!tc.Permissions[models.PermDevicesFiles]){continue}
+			if !tc.canAccessWorkspaceJob(&j) {
+				continue
+			}
 			js = append(js, jobSummary{j.ID, j.AgentID, j.Description, j.Status})
 		}
 	}

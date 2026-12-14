@@ -584,6 +584,97 @@ function DeviceRole({ device, canEdit }) {
 }
 
 
+
+function SimpleL4DeviceCard({ id }) {
+  const toast = useToast();
+  const [l4SimpleDeviceData, setL4SimpleDeviceData] = useState(null);
+  const [mode, setMode] = useState('unlimited');
+  const [customMinutes, setCustomMinutes] = useState('60');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const fromPolicy = (p) => {
+    if (p?.unlimited || !p?.duration_minutes) return 'unlimited';
+    if ([1440, 10080, 43200].includes(p.duration_minutes)) return String(p.duration_minutes);
+    return 'custom';
+  };
+  const refresh = async () => {
+    setBusy(true); setError('');
+    try {
+      const next = await api.getSimpleL4Device(id);
+      setL4SimpleDeviceData(next);
+      setMode(fromPolicy(next.policy));
+      if (next.policy?.duration_minutes && ![1440,10080,43200].includes(next.policy.duration_minutes)) setCustomMinutes(String(next.policy.duration_minutes));
+    } catch(e) { setError(e.message || t('common.failed')); }
+    finally { setBusy(false); }
+  };
+  useEffect(() => {
+    let live = true;
+    setL4SimpleDeviceData(null); setError('');
+    api.getSimpleL4Device(id).then(next => {
+      if (!live) return;
+      setL4SimpleDeviceData(next); setMode(fromPolicy(next.policy));
+      if (next.policy?.duration_minutes && ![1440,10080,43200].includes(next.policy.duration_minutes)) setCustomMinutes(String(next.policy.duration_minutes));
+    }).catch(e => {if(live)setError(e.message || t('common.failed'));});
+    return () => {live=false;};
+  }, [id]);
+
+  const save = async (enabled, nextMode = mode, nextCustom = customMinutes) => {
+    const duration = nextMode === 'custom' ? Number(nextCustom) : Number(nextMode);
+    if (enabled && nextMode !== 'unlimited' && (!Number.isInteger(duration) || duration < 1 || duration > 525600)) {
+      setError(t('l4.simple.invalidDuration')); return;
+    }
+    setBusy(true); setError('');
+    try {
+      const next = await api.setSimpleL4Device(id, {
+        enabled, unlimited: nextMode === 'unlimited',
+        duration_minutes: nextMode === 'unlimited' ? 0 : duration
+      });
+      setL4SimpleDeviceData(next);
+      toast.success(enabled ? t('l4.simple.deviceEnabled') : t('l4.simple.deviceDisabled'));
+    } catch(e) { setError(e.message || t('common.failed')); }
+    finally { setBusy(false); }
+  };
+  const p = l4SimpleDeviceData?.policy || {};
+  const enabled = p.enabled === true && l4SimpleDeviceData?.environment?.l4_enabled === true;
+  const expired = enabled && !p.unlimited && p.expires_at && new Date(p.expires_at).getTime() <= Date.now();
+  return <div className="rounded-lg border border-line p-4 space-y-3">
+    <div className="font-semibold text-ink">{t('l4.simple.deviceTitle')}</div>
+    <p className="text-sm text-muted">{t('l4.simple.deviceHelp')}</p>
+    <label className="flex items-center gap-3 text-sm font-medium">
+      <input type="checkbox" checked={enabled} disabled={busy || !l4SimpleDeviceData}
+        onChange={e => save(e.target.checked)} aria-label={t('l4.simple.deviceEnable')} />
+      {t('l4.simple.deviceEnable')}
+    </label>
+    <label className="flex flex-col gap-1 text-sm">{t('l4.simple.duration')}
+      <select className="rounded-lg border border-line2 bg-elevated px-3 py-2 text-ink"
+        value={mode} disabled={busy || !l4SimpleDeviceData}
+        onChange={e => {const v=e.target.value;setMode(v);if(enabled && v!=='custom')save(true,v);}}>
+        <option value="unlimited">{t('l4.simple.unlimited')}</option>
+        <option value="1440">{t('l4.simple.oneDay')}</option>
+        <option value="10080">{t('l4.simple.sevenDays')}</option>
+        <option value="43200">{t('l4.simple.thirtyDays')}</option>
+        <option value="custom">{t('l4.simple.custom')}</option>
+      </select>
+    </label>
+    {mode === 'custom' && <div className="flex items-center gap-2">
+      <input className="rounded-lg border border-line2 bg-elevated px-3 py-2 text-ink w-36"
+        type="number" min="1" max="525600" value={customMinutes}
+        disabled={busy || !l4SimpleDeviceData} onChange={e => setCustomMinutes(e.target.value)}
+        aria-label={t('l4.simple.minutes')} />
+      <span className="text-xs text-muted">{t('l4.simple.minutes')}</span>
+      {enabled && <Button size="sm" disabled={busy} onClick={() => save(true,'custom')}>{t('action.save')}</Button>}
+    </div>}
+    <div className="flex items-center gap-2 text-xs text-muted">
+      {enabled ? (expired ? t('l4.expired') : t('l4.active')) : t('l4.simple.deviceDisabled')}
+      {enabled && !p.unlimited && p.expires_at && <span>{new Date(p.expires_at).toLocaleString()}</span>}
+      {enabled && expired && <Button size="sm" onClick={() => save(true)} disabled={busy}>{t('l4.simple.renew')}</Button>}
+    </div>
+    {busy && <p role="status" className="text-xs">{t('common.loading')}</p>}
+    {error && <p role="alert" className="text-bad text-sm">{error} <Button size="sm" onClick={refresh}>{t('action.retry')}</Button></p>}
+  </div>;
+}
+
 function DeviceL4GrantStatus({ id }) {
   const [principal, setPrincipal] = useState('');
   const [l4StatusResult, setL4StatusResult] = useState(null);
@@ -593,22 +684,66 @@ function DeviceL4GrantStatus({ id }) {
   const [l4EnvSnapshot, setL4EnvSnapshot] = useState(null);
   const [l4EnvSelection, setL4EnvSelection] = useState('restricted');
   const [l4EnvConfirm, setL4EnvConfirm] = useState(false);
-  const [l4IssueUser, setL4IssueUser] = useState('');
+  const [l4DirectClient, setL4DirectClient] = useState('');
+  const [l4DirectConfirm, setL4DirectConfirm] = useState(false);
+
+  const { can } = useAuth();
+  const viewScripts = can('scripts.view');
+  const usersQ = useQuery(['users'], () => api.listUsers(), { invalidateOn: ['users'] });
+  const scriptsQ = useQuery(['scripts-pick', viewScripts], () => viewScripts
+    ? api.listScripts() : Promise.resolve({ scripts: [] }), { invalidateOn: ['scripts'] });
+  const directGrantAllowed = can('api_tokens.manage') && can('devices.terminal');
+  const oauthAppsQ = useQuery(['oauth-apps-l4', directGrantAllowed], () => directGrantAllowed
+    ? api.listOAuthApps() : Promise.resolve({ apps: [] }), { invalidateOn: ['oauth-apps'] });
+  const users = usersQ.error ? [] : (usersQ.data?.users || []);
+  const routines = !viewScripts || scriptsQ.error ? [] : (scriptsQ.data?.scripts || [])
+    .filter(s => s.ai_released === true && !s.pending && !s.variables?.length);
+  const oauthApps = !directGrantAllowed || oauthAppsQ.error ? [] : (oauthAppsQ.data?.apps || [])
+    .filter(a => a.status === 'approved');
+  const directApp = oauthApps.find(a => a.client_id === l4DirectClient);
+  const recipient = users.find(u => 'mcp:' + u.id === principal);
+  const l4IssueUser = recipient?.id || '';
+  function selectPrincipal(value) {
+    setPrincipal(value);
+    setL4StatusResult(null);
+    setL4RevokeTarget(null);
+    setL4IssueConfirm(false);
+    setL4DirectConfirm(false);
+    setL4IssueScript('');
+    setError('');
+  }
   const [l4IssueTTL, setL4IssueTTL] = useState('60');
   const [l4IssueScript, setL4IssueScript] = useState('');
   const [l4IssueConfirm, setL4IssueConfirm] = useState(false);
-  const l4IssueValid = !!l4EnvSnapshot && l4EnvSnapshot.l4_enabled === true && l4EnvSnapshot.assigned && !l4EnvSnapshot.stale &&
+  const routine = routines.find(s => s.id === l4IssueScript);
+  const l4IssueValid = !!recipient && !recipient.disabled_at && (!l4IssueScript || !!routine) &&
+    !!l4EnvSnapshot && l4EnvSnapshot.l4_enabled === true && l4EnvSnapshot.assigned && !l4EnvSnapshot.stale &&
     ['lab','development'].includes(l4EnvSnapshot.environment) &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(l4IssueUser.trim()) &&
     (!l4IssueScript.trim() || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(l4IssueScript.trim())) &&
     /^\d+$/.test(l4IssueTTL) && Number(l4IssueTTL) >= 1 && Number(l4IssueTTL) <= 1440;
+  const l4DirectValid = directGrantAllowed && !!directApp && !!recipient && !recipient.disabled_at &&
+    !!l4EnvSnapshot && l4EnvSnapshot.l4_enabled === true && l4EnvSnapshot.assigned && !l4EnvSnapshot.stale &&
+    ['lab','development'].includes(l4EnvSnapshot.environment) &&
+    /^\d+$/.test(l4IssueTTL) && Number(l4IssueTTL) >= 1 && Number(l4IssueTTL) <= 1440;
   async function issueL4IdentityGrant() {
     if (busy || !l4IssueValid) return;
     setL4IssueConfirm(false);setBusy(true);setError('');setL4StatusResult(null);
-    const targetPrincipal = 'mcp:' + l4IssueUser.trim();
+    const targetPrincipal = principal;
     try {
       if (l4IssueScript.trim()) await api.issueL4RoutineGrant(id, l4IssueUser.trim(), l4IssueScript.trim(), Number(l4IssueTTL));
       else await api.issueL4IdentityGrant(id, l4IssueUser.trim(), Number(l4IssueTTL));
+      setPrincipal(targetPrincipal);
+      setL4StatusResult(await api.listL4GrantStatus(id, targetPrincipal));
+    } catch (e) { setError(e.message || t('common.failed')); }
+    finally { setBusy(false); }
+  }
+  async function issueL4DirectGrant() {
+    if (busy || !l4DirectValid) return;
+    setL4DirectConfirm(false);setBusy(true);setError('');setL4StatusResult(null);
+    const targetPrincipal = principal;
+    try {
+      await api.issueL4DirectGrant(id, l4IssueUser.trim(), l4DirectClient, Number(l4IssueTTL));
       setPrincipal(targetPrincipal);
       setL4StatusResult(await api.listL4GrantStatus(id, targetPrincipal));
     } catch (e) { setError(e.message || t('common.failed')); }
@@ -625,6 +760,7 @@ function DeviceL4GrantStatus({ id }) {
   }, [id]);
   async function toggleL4Enabled() {
     if (busy || !l4EnvSnapshot) return;
+    setL4IssueConfirm(false);
     const enabled = !l4EnvSnapshot.l4_enabled;
     if (enabled && (!l4EnvSnapshot.assigned || l4EnvSnapshot.stale || !['lab','development'].includes(l4EnvSnapshot.environment))) return;
     setBusy(true); setError(''); setL4EnvSnapshot(null); setL4StatusResult(null);
@@ -676,7 +812,30 @@ function DeviceL4GrantStatus({ id }) {
   }
   const statusLabels = { active: t('l4.active'), expired: t('l4.expired'), revoked: t('l4.revoked') };
   return <section className="space-y-4">
+    <SimpleL4DeviceCard id={id} />
+    <details className="rounded-lg border border-line p-3">
+      <summary className="cursor-pointer text-sm text-muted">{t('l4.simple.advanced')}</summary>
+      <div className="space-y-4 pt-3">
     <p className="text-muted text-sm">{t('l4.metadata')}</p>
+    <form className="space-y-2" onSubmit={lookup}>
+      <label className="flex flex-col gap-1 text-sm">{t('l4.recipientID')}
+        <select className="rounded-lg border border-line2 bg-elevated px-3 py-2 text-ink"
+          value={recipient ? principal : ''} disabled={busy || usersQ.loading || !!usersQ.error}
+          onChange={e => selectPrincipal(e.target.value)}>
+          <option value="">{usersQ.loading ? t('common.loading') : '—'}</option>
+          {users.map(u => <option key={u.id} value={'mcp:' + u.id}>
+            {u.username} · {u.role}{u.disabled_at ? ' · ' + t('users.disabledBadge') : ''}
+          </option>)}
+        </select>
+      </label>
+      {usersQ.error && <Button type="button" onClick={usersQ.refetch}>{t('action.retry')}</Button>}
+      <details>
+        <summary className="cursor-pointer text-sm">{t('l4.principal')}</summary>
+        <input aria-label={t('l4.principal')} className="w-full rounded-lg border border-line2 bg-elevated px-3 py-2 text-ink"
+          value={principal} onChange={e => selectPrincipal(e.target.value)} disabled={busy} maxLength={512} />
+      </details>
+      <Button type="submit" disabled={busy || !principal.trim()} loading={busy}>{t('action.search')}</Button>
+    </form>
     <div className="rounded-lg border border-line p-3 space-y-2">
       <div className="font-medium">{t('l4.deviceEnvironment')}</div>
       <Button type="button" disabled={busy} onClick={loadL4Environment}>{t('l4.loadEnvironment')}</Button>
@@ -705,25 +864,40 @@ function DeviceL4GrantStatus({ id }) {
     <div className="rounded-lg border border-line p-3 space-y-2">
       <div className="font-medium">{t(l4IssueScript.trim() ? 'l4.issueRoutine' : 'l4.issueIdentity')}</div>
       <p className="text-muted text-sm">{t(l4IssueScript.trim() ? 'l4.issueRoutineHelp' : 'l4.issueIdentityHelp')}</p>
-      <label className="flex flex-col gap-1 text-sm">{t('l4.recipientID')}
-        <input className="rounded-lg border border-line2 bg-elevated px-3 py-2 text-ink" value={l4IssueUser} onChange={e => setL4IssueUser(e.target.value)} disabled={busy} maxLength={36}/>
-      </label>
       <label className="flex flex-col gap-1 text-sm">{t('l4.routineID')}
-        <input className="rounded-lg border border-line2 bg-elevated px-3 py-2 text-ink" value={l4IssueScript} onChange={e => setL4IssueScript(e.target.value)} disabled={busy} maxLength={36}/>
+        <select className="rounded-lg border border-line2 bg-elevated px-3 py-2 text-ink"
+          value={l4IssueScript} disabled={busy || (!routines.length && !l4IssueScript)}
+          onChange={e => { setL4IssueScript(e.target.value); setL4IssueConfirm(false); }}>
+          <option value="">{t('l4.issueIdentity')}</option>
+          {l4IssueScript && !routine && <option value={l4IssueScript} disabled>{t('common.failed')}</option>}
+          {routines.map(s => <option key={s.id} value={s.id}>{s.name} · {s.shell} · {s.ai_released_hash?.slice(0, 12)}</option>)}
+        </select>
       </label>
+      {viewScripts && scriptsQ.error && <Button type="button" onClick={scriptsQ.refetch}>{t('action.retry')}</Button>}
       <label className="flex flex-col gap-1 text-sm">{t('l4.ttlMinutes')}
         <input className="rounded-lg border border-line2 bg-elevated px-3 py-2 text-ink" type="number" min={1} max={1440} value={l4IssueTTL} onChange={e => setL4IssueTTL(e.target.value)} disabled={busy}/>
       </label>
       <Button type="button" disabled={busy || !l4IssueValid} onClick={() => setL4IssueConfirm(true)}>{t(l4IssueScript.trim() ? 'l4.issueRoutine' : 'l4.issueIdentity')}</Button>
     </div>
-    <ConfirmDialog open={l4IssueConfirm} onClose={() => setL4IssueConfirm(false)} onConfirm={issueL4IdentityGrant} blocked={busy || !l4IssueValid} title={t(l4IssueScript.trim() ? 'l4.issueRoutine' : 'l4.issueIdentity')} body={t(l4IssueScript.trim() ? 'l4.issueRoutineConfirm' : 'l4.issueIdentityConfirm', { user: l4IssueUser, minutes: l4IssueTTL, script: l4IssueScript })} confirmLabel={t(l4IssueScript.trim() ? 'l4.issueRoutine' : 'l4.issueIdentity')}/>
-    <form className="flex flex-wrap items-end gap-2" onSubmit={lookup}>
-      <label className="flex flex-col gap-1 text-sm flex-1 min-w-48">
-        {t('l4.principal')}
-        <input className="rounded-lg border border-line2 bg-elevated px-3 py-2 text-ink" value={principal} onChange={e => { setPrincipal(e.target.value); setL4StatusResult(null); setError(''); }} disabled={busy} required maxLength={512} />
+    <ConfirmDialog open={l4IssueConfirm} onClose={() => setL4IssueConfirm(false)} onConfirm={issueL4IdentityGrant} blocked={busy || !l4IssueValid} title={t(l4IssueScript.trim() ? 'l4.issueRoutine' : 'l4.issueIdentity')} body={t(l4IssueScript.trim() ? 'l4.issueRoutineConfirm' : 'l4.issueIdentityConfirm', { user: recipient?.username, minutes: l4IssueTTL, script: routine?.name })} confirmLabel={t(l4IssueScript.trim() ? 'l4.issueRoutine' : 'l4.issueIdentity')}/>
+    {directGrantAllowed && <div className="rounded-lg border border-line p-3 space-y-2">
+      <div className="font-medium">{t('l4.issueDirect')}</div>
+      <p className="text-muted text-sm">{t('l4.issueDirectHelp')}</p>
+      <label className="flex flex-col gap-1 text-sm">{t('l4.mcpClient')}
+        <select className="rounded-lg border border-line2 bg-elevated px-3 py-2 text-ink"
+          value={l4DirectClient} disabled={busy || oauthAppsQ.loading || !!oauthAppsQ.error}
+          onChange={e => { setL4DirectClient(e.target.value); setL4DirectConfirm(false); }}>
+          <option value="">{oauthAppsQ.loading ? t('common.loading') : '—'}</option>
+          {oauthApps.map(a => <option key={a.client_id} value={a.client_id}>{a.name}</option>)}
+        </select>
       </label>
-      <Button type="submit" disabled={busy || !principal.trim()} loading={busy}>{t('action.search')}</Button>
-    </form>
+      {oauthAppsQ.error && <Button type="button" onClick={oauthAppsQ.refetch}>{t('action.retry')}</Button>}
+      <Button type="button" disabled={busy || !l4DirectValid} onClick={() => setL4DirectConfirm(true)}>{t('l4.issueDirect')}</Button>
+    </div>}
+    <ConfirmDialog open={l4DirectConfirm} onClose={() => setL4DirectConfirm(false)} onConfirm={issueL4DirectGrant}
+      blocked={busy || !l4DirectValid} title={t('l4.issueDirect')}
+      body={t('l4.issueDirectConfirm', { user: recipient?.username, client: directApp?.name, minutes: l4IssueTTL })}
+      confirmLabel={t('l4.issueDirect')}/>
     {error && <p role="alert" className="text-bad">{error}</p>}
     {busy && <p role="status">{t('common.loading')}</p>}
     {l4StatusResult && l4StatusResult.grants.length === 0 && <p className="text-muted">{t('l4.empty')}</p>}
@@ -731,13 +905,16 @@ function DeviceL4GrantStatus({ id }) {
       <div className="font-medium">{g.id} · {statusLabels[g.status] || g.status}</div>
       <div>{t('l4.environment')}: {g.environment}</div>
       <div>{t('l4.operations')}: {Object.keys(g.operations || {}).filter(k => g.operations[k]).join(', ')}</div>
-      {g.script_id && <div>Script ID: {g.script_id}</div>}
+      {g.script_id && <div>{t('l4.routineID')}: {routines.find(s => s.id === g.script_id)?.name || g.script_id}</div>}
+      {g.client_id && <div>{t('l4.mcpClient')}: {oauthApps.find(a => a.client_id === g.client_id)?.name || '—'}</div>}
       <div>{t('l4.expiry')}: {new Date(g.expires_at).toLocaleString()}</div>
       {g.revoked_at && <div>{t('l4.revoked')}: {new Date(g.revoked_at).toLocaleString()}</div>}
       {!g.revoked_at && <Button type="button" variant="danger" size="sm" disabled={busy} onClick={() => setL4RevokeTarget(g)}>{t('l4.revoke')}</Button>}
     </article>)}
     {l4StatusResult?.truncated && <p role="status" className="text-muted">{t('l4.truncated')}</p>}
     <ConfirmDialog open={!!l4RevokeTarget} onClose={() => setL4RevokeTarget(null)} onConfirm={() => revokeL4Grant(l4RevokeTarget)} danger blocked={busy} title={t('l4.revoke')} body={t('l4.revokeConfirm', { id: l4RevokeTarget?.id || '' })} confirmLabel={t('l4.revoke')} />
+      </div>
+    </details>
   </section>;
 }
 

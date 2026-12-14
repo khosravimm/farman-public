@@ -12,6 +12,7 @@ import (
 // endpoint credentials, or execution capability is returned.
 type L4GrantStatus struct {
 	ID          string          `json:"id"`
+	ClientID    string          `json:"client_id,omitempty"`
 	Environment string          `json:"environment"`
 	ScriptID string `json:"script_id,omitempty"`
 	Operations  map[string]bool `json:"operations"`
@@ -26,7 +27,7 @@ func (s *Store) ListL4GrantStatuses(ctx context.Context, principal, deviceID str
 	if strings.TrimSpace(principal) == "" || strings.TrimSpace(deviceID) == "" {
 		return nil, false, fmt.Errorf("missing grant scope")
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id,environment,operations,expires_at,revoked_at,script_id,
+	rows, err := s.pool.Query(ctx, `SELECT id,client_id,environment,operations,expires_at,revoked_at,script_id,
 		CASE WHEN revoked_at IS NOT NULL THEN 'revoked'
 		     WHEN expires_at <= statement_timestamp() THEN 'expired'
 		     ELSE 'active' END
@@ -40,7 +41,7 @@ func (s *Store) ListL4GrantStatuses(ctx context.Context, principal, deviceID str
 	for rows.Next() {
 		var g L4GrantStatus
 		var ops []byte
-		if err := rows.Scan(&g.ID, &g.Environment, &ops, &g.ExpiresAt, &g.RevokedAt, &g.ScriptID, &g.Status); err != nil {
+		if err := rows.Scan(&g.ID, &g.ClientID, &g.Environment, &ops, &g.ExpiresAt, &g.RevokedAt, &g.ScriptID, &g.Status); err != nil {
 			return nil, false, err
 		}
 		if err := json.Unmarshal(ops, &g.Operations); err != nil {

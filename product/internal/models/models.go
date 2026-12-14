@@ -42,6 +42,7 @@ const (
 	AutonomyNone        = ""
 	AutonomyQuery       = "query"       // a read-only device query the user's role allows
 	AutonomyPreapproved = "preapproved" // a library script an admin released in advance
+	AutonomyDirect      = "direct"      // dynamic MCP-authored code under an exact L4 grant
 )
 
 // MinAgentVersionAutonomy is the first agent release that answers device
@@ -105,7 +106,7 @@ func AgentVersionAtLeast(reported, minimum string) bool {
 	// evidence of upstream 0.13.3 capabilities. Map only these exact builds;
 	// unknown suffixes continue to fail closed. Authorization is separate.
 	switch strings.TrimSpace(reported) {
-	case "0.13.3-farman.3", "0.13.3-farman.4", "0.13.3-farman.5", "0.13.3-farman.6":
+	case "0.13.3-farman.3", "0.13.3-farman.4", "0.13.3-farman.5", "0.13.3-farman.6", "0.13.3-farman.7":
 		reported = "0.13.2"
 	}
 	got, ok := parseVersion(reported)
@@ -227,27 +228,25 @@ const (
 	DeviceKeyDuplicate = "duplicate"
 )
 
-// Job execution timeout bounds, shared by scheduled tasks, ad-hoc jobs, bulk
-// deployments, API validation, AI/MCP tools, and the agent.
+// Job execution timeout values. The historical default remains 10 minutes for
+// callers that omit a timeout. There is deliberately no hard maximum: the
+// effective Device/Group operational policy is the authority. Explicit zero
+// means unlimited/no execution deadline.
 const (
-	DefaultJobTimeoutSec       = 600   // 10 minutes (historical agent default)
-	MaxAutonomousJobTimeoutSec = 600   // 10 minutes: longer AI runs always require human approval
-	MinJobTimeoutSec           = 5     // 5 seconds
-	MaxJobTimeoutSec           = 86400 // 24 hours
+	DefaultJobTimeoutSec = 600
+	MinJobTimeoutSec     = 5
 )
 
-// ValidateJobTimeout enforces the allowed bounds on an explicitly supplied
-// timeout_sec value (5s..24h). Zero is rejected so explicit 0 cannot silently
-// fall back to the default when a caller provides the field.
 func ValidateJobTimeout(sec int) error {
-	if sec < MinJobTimeoutSec || sec > MaxJobTimeoutSec {
-		return fmt.Errorf("timeout_sec must be between %d and %d", MinJobTimeoutSec, MaxJobTimeoutSec)
+	if sec == 0 || sec >= MinJobTimeoutSec {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("timeout_sec must be 0 (unlimited) or at least %d seconds", MinJobTimeoutSec)
 }
 
-// NormalizeJobTimeout returns DefaultJobTimeoutSec when sec is 0 (omitted in
-// Go structs), or validates sec against MinJobTimeoutSec..MaxJobTimeoutSec.
+// NormalizeJobTimeout preserves legacy callers: an omitted zero becomes the
+// historical default. Policy-aware callers that intentionally mean unlimited
+// must preserve zero before calling this helper.
 func NormalizeJobTimeout(sec int) (int, error) {
 	if sec == 0 {
 		return DefaultJobTimeoutSec, nil
@@ -281,7 +280,7 @@ func (o *OptionalTimeoutSec) UnmarshalJSON(data []byte) error {
 		return &TimeoutSecError{msg: "timeout_sec given more than once"}
 	}
 	o.Set = true
-	bounds := &TimeoutSecError{msg: fmt.Sprintf("timeout_sec must be a whole number of seconds between %d and %d", MinJobTimeoutSec, MaxJobTimeoutSec)}
+	bounds := &TimeoutSecError{msg: fmt.Sprintf("timeout_sec must be 0 (unlimited) or a whole number of seconds >= %d", MinJobTimeoutSec)}
 	if strings.TrimSpace(string(data)) == "null" {
 		return bounds
 	}
@@ -447,5 +446,13 @@ type ChatMessage struct {
 
 // FarmanPagedQueryAgentVersion is reserved for the new paging candidate.
 // Older signed releases cannot interpret the added query parameters.
-const FarmanPagedQueryAgentVersion = "0.13.3-farman.6"
-func SupportsFarmanPagedQueries(version string) bool { return version==FarmanPagedQueryAgentVersion }
+const (
+ FarmanPagedQueryAgentVersion = "0.13.3-farman.6"
+ FarmanOperationalRuntimeAgentVersion = "0.13.3-farman.7"
+)
+func SupportsFarmanPagedQueries(version string) bool {
+ return version==FarmanPagedQueryAgentVersion || version==FarmanOperationalRuntimeAgentVersion
+}
+func SupportsFarmanOperationalRuntime(version string) bool {
+ return version==FarmanOperationalRuntimeAgentVersion
+}

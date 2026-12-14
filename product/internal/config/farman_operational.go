@@ -14,7 +14,10 @@ func parseFarmanOperationalOption(raw string,max int)(*int,error){
  if raw==""{return nil,nil}
  if strings.EqualFold(raw,"unlimited"){raw="0"}
  n,err:=strconv.Atoi(raw)
- if err!=nil||n<0||n>max{return nil,fmt.Errorf("expected 0..%d or unlimited",max)}
+ if err!=nil||n<0||(max>0&&n>max){
+  if max>0{return nil,fmt.Errorf("expected 0..%d or unlimited",max)}
+  return nil,fmt.Errorf("expected a non-negative integer or unlimited")
+ }
  return &n,nil
 }
 func(c *Config) AutonomousTimeoutCapSeconds()int{
@@ -28,4 +31,8 @@ func(c *Config) FarmanResultWait()time.Duration{
 func(c *Config) FarmanOutputPageSize()int{
  if c==nil||c.FarmanOutputPageBytes==nil{return 16<<10}
  return *c.FarmanOutputPageBytes
+}
+func(c *Config) FarmanJobOutputCaptureBytes()int{
+ if c==nil||c.FarmanJobOutputCaptureBytesValue==nil{return 1<<20}
+ return *c.FarmanJobOutputCaptureBytesValue
 }

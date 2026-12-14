@@ -91,3 +91,46 @@ func TestSessionIsBoundToCredentialPrincipal(t *testing.T) {
 		t.Fatalf("cross-principal session reuse status=%d, want 403", w.Code)
 	}
 }
+
+
+func TestExecuteL4CatalogRequiresOAuthClient(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	perms := map[string]bool{
+		models.PermMCPUse: true,
+		models.PermMCPAutonomyRun: true,
+		models.PermDevicesView: true,
+		models.PermDevicesTerminal: true,
+		models.PermJobsCreate: true,
+	}
+	hasDirect := func(identity Identity) bool {
+		t.Helper()
+		server := buildServer(nil, nil, nil, &config.Config{}, identity, func(context.Context) (Identity, error) {
+			return identity, nil
+		})
+		serverTransport, clientTransport := mcp.NewInMemoryTransports()
+		serverSession, err := server.Connect(ctx, serverTransport, nil)
+		if err != nil { t.Fatal(err) }
+		defer serverSession.Close()
+		client := mcp.NewClient(&mcp.Implementation{Name: "catalog-test", Version: "1"}, nil)
+		session, err := client.Connect(ctx, clientTransport, nil)
+		if err != nil { t.Fatal(err) }
+		defer session.Close()
+		catalog, err := session.ListTools(ctx, nil)
+		if err != nil { t.Fatal(err) }
+		for _, tool := range catalog.Tools {
+			if tool.Name == "execute_l4" {
+				return true
+			}
+		}
+		return false
+	}
+
+	if hasDirect(Identity{Actor: "user", Permissions: perms}) {
+		t.Fatal("execute_l4 advertised without a durable OAuth client identity")
+	}
+	if !hasDirect(Identity{Actor: "user", ClientID: "oauth-client-fixture", Permissions: perms}) {
+		t.Fatal("execute_l4 missing for an authorized OAuth MCP client")
+	}
+}

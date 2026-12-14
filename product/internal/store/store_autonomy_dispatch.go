@@ -17,10 +17,10 @@ import (
 // locks are held through send, so a withdrawal cannot finish and then have an
 // older snapshot dispatched. No database or network wait belongs in send.
 func (s *Store) WithAutonomousDispatch(ctx context.Context, j *models.Job, releaseHash string, send func() bool, scopeRevision ...time.Time) (bool, error) {
-	return s.withAutonomousDispatch(ctx, j, releaseHash, send, nil, nil, scopeRevision...)
+	return s.withAutonomousDispatch(ctx, j, releaseHash, send, nil, nil, nil, scopeRevision...)
 }
 
-func (s *Store) withAutonomousDispatch(ctx context.Context, j *models.Job, releaseHash string, send func() bool, l4 *L4IdentityDispatchBinding, routine *L4RoutineDispatchBinding, scopeRevision ...time.Time) (bool, error) {
+func (s *Store) withAutonomousDispatch(ctx context.Context, j *models.Job, releaseHash string, send func() bool, l4 *L4IdentityDispatchBinding, routine *L4RoutineDispatchBinding, direct *L4DirectDispatchBinding, scopeRevision ...time.Time) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -55,8 +55,11 @@ func (s *Store) withAutonomousDispatch(ctx context.Context, j *models.Job, relea
 		if err := validateAutonomousRelease(sc, j, releaseHash); err != nil {
 			return false, err
 		}
-	} else if j.Autonomy != models.AutonomyQuery {
+	} else if j.Autonomy != models.AutonomyQuery && j.Autonomy != models.AutonomyDirect {
 		return false, fmt.Errorf("unknown autonomy")
+	}
+	if j.Autonomy == models.AutonomyDirect && direct == nil {
+		return false, fmt.Errorf("missing L4 direct binding")
 	}
 	if l4 != nil {
 		if err := lockL4IdentityGrant(ctx, tx, *l4); err != nil {
@@ -65,6 +68,9 @@ func (s *Store) withAutonomousDispatch(ctx context.Context, j *models.Job, relea
 	}
 	if routine != nil {
 		if err := lockL4RoutineGrant(ctx, tx, *routine); err != nil { return false, err }
+	}
+	if direct != nil {
+		if err := lockL4DirectGrant(ctx, tx, *direct); err != nil { return false, err }
 	}
 	return send(), nil
 }

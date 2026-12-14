@@ -34,6 +34,8 @@ func TestDecodeTaskPayload(t *testing.T) {
 		`{"name":"Backup","timeout_sec":7200}`: 7200,
 		`{"name":"Backup","TIMEOUT_SEC":3600}`: 3600,
 		`{"name":"Backup","Timeout_Sec":5}`:    5,
+		`{"name":"Backup","timeout_sec":86401}`: 86401,
+		`{"name":"Backup","TIMEOUT_SEC":999999}`: 999999,
 	} {
 		task, err := decodeTaskPayload([]byte(raw), models.DefaultJobTimeoutSec)
 		if err != nil || task.TimeoutSec != want {
@@ -45,11 +47,9 @@ func TestDecodeTaskPayload(t *testing.T) {
 		`{"timeout_sec":null}`,
 		`{"timeout_sec":-1}`,
 		`{"timeout_sec":4}`,
-		`{"timeout_sec":86401}`,
 		`{"timeout_sec":"600"}`,
 		`{"timeout_sec":600.5}`,
 		`{"TIMEOUT_SEC":0}`,
-		`{"TIMEOUT_SEC":999999}`,
 		`{"timeout_sec":600,"TIMEOUT_SEC":86400}`,
 	} {
 		_, err := decodeTaskPayload([]byte(raw), models.DefaultJobTimeoutSec)
@@ -123,7 +123,7 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 	// Task create with custom timeout + invalid rejection. An explicit null and
 	// a key spelled in capitals are validated too, and the answer names the
 	// field rather than passing on a database constraint error.
-	for _, bad := range []map[string]any{{"timeout_sec": 0}, {"timeout_sec": nil}, {"TIMEOUT_SEC": 0}, {"TIMEOUT_SEC": 999999}} {
+	for _, bad := range []map[string]any{{"timeout_sec": 0}, {"timeout_sec": nil}, {"TIMEOUT_SEC": 0}} {
 		body := map[string]any{"name": "Bad timeout", "agent_id": agent.ID, "shell": "bash", "script": "echo 1", "schedule_kind": "interval", "interval_sec": 3600}
 		for k, v := range bad {
 			body[k] = v
@@ -132,6 +132,14 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "timeout_sec must be") {
 			t.Fatalf("POST /api/tasks %v = %d %s, want 400 naming timeout_sec", bad, rec.Code, rec.Body.String())
 		}
+	}
+
+	longRec := call("POST", "/api/tasks", map[string]any{
+		"name": "Long Backup", "agent_id": agent.ID, "shell": "bash", "script": "echo long",
+		"schedule_kind": "interval", "interval_sec": 3600, "timeout_sec": 999999,
+	})
+	if longRec.Code != http.StatusCreated {
+		t.Fatalf("POST long-timeout task status = %d: %s", longRec.Code, longRec.Body.String())
 	}
 
 	rec := call("POST", "/api/tasks", map[string]any{
@@ -160,7 +168,7 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 		t.Fatalf("PUT without timeout_sec changed timeout to %d, want 7200", task.TimeoutSec)
 	}
 
-	for _, bad := range []map[string]any{{"timeout_sec": 86401}, {"timeout_sec": nil}} {
+	for _, bad := range []map[string]any{{"timeout_sec": nil}} {
 		body := map[string]any{"name": "VPS Backup v2", "shell": "bash", "script": "echo backup", "schedule_kind": "interval", "interval_sec": 3600, "enabled": true}
 		for k, v := range bad {
 			body[k] = v
@@ -169,6 +177,18 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 			t.Fatalf("PUT /api/tasks %v status = %d, want 400", bad, rec.Code)
 		}
 	}
+	rec = call("PUT", "/api/tasks/"+task.ID, map[string]any{
+		"name": "VPS Backup v2", "shell": "bash", "script": "echo backup",
+		"schedule_kind": "interval", "interval_sec": 3600, "enabled": true, "timeout_sec": 86401,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/tasks long timeout status = %d: %s", rec.Code, rec.Body.String())
+	}
+	must(json.Unmarshal(rec.Body.Bytes(), &task))
+	if task.TimeoutSec != 86401 {
+		t.Fatalf("PUT with timeout_sec=86401 left timeout at %d", task.TimeoutSec)
+	}
+
 	// A capitalised key is the same field: it changes the limit, not ignored.
 	rec = call("PUT", "/api/tasks/"+task.ID, map[string]any{
 		"name": "VPS Backup v2", "shell": "bash", "script": "echo backup",
@@ -261,7 +281,7 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 	}
 
 	// Bulk deploy: custom timeout + invalid rejected.
-	for _, bad := range []any{90000, nil} {
+	for _, bad := range []any{nil} {
 		rec := call("POST", "/api/jobs/bulk", map[string]any{
 			"agent_ids": []string{agent.ID}, "shell": "bash", "script": "echo bulk", "description": "bad", "timeout_sec": bad,
 		})
@@ -269,6 +289,13 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 			t.Fatalf("POST /api/jobs/bulk timeout_sec=%v = %d %s, want 400 naming timeout_sec", bad, rec.Code, rec.Body.String())
 		}
 	}
+	longBulk := call("POST", "/api/jobs/bulk", map[string]any{
+		"agent_ids": []string{agent.ID}, "shell": "bash", "script": "echo bulk", "description": "bulk very long", "timeout_sec": 90000,
+	})
+	if longBulk.Code != http.StatusCreated {
+		t.Fatalf("POST /api/jobs/bulk long timeout status = %d: %s", longBulk.Code, longBulk.Body.String())
+	}
+
 	rec = call("POST", "/api/jobs/bulk", map[string]any{
 		"agent_ids": []string{agent.ID}, "shell": "bash", "script": "echo bulk", "description": "bulk long", "timeout_sec": 5400,
 	})
