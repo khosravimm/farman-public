@@ -120,7 +120,10 @@ func (e *Engine) Respond(ctx context.Context, sessionID, userContent, actor, sco
 	}
 
 	tc := ToolContext{Store: e.store, Jobs: e.jobs, Patches: e.patches, Config: e.cfg, PublicURL: e.publicURL, Actor: actor, ScopeUserID: scopeUser, Permissions: permissions, Channel: ChannelChat, Authorize: authorize}
-	tools := ToolsForPermissions(permissions)
+	tools, prompt := toolsForMessage(permissions, history, userContent)
+	if len(history) > 0 && history[0].Role == "system" {
+		history[0].Content = prompt
+	}
 	var createdJobs []string
 
 	for i := 0; i < maxIters; i++ {
@@ -188,3 +191,5 @@ func (e *Engine) persistAssistant(ctx context.Context, sessionID string, msg *Me
 	}
 	return e.store.AddChatMessage(ctx, cm)
 }
+
+[executed on device: lab-farman (1e27526f-7012-4c0b-a188-9b7c434a2f51)]
