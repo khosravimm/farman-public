@@ -28,7 +28,10 @@ def assemble(downloaded,output):
     commit=os.environ["GITHUB_SHA"]; run=os.environ["GITHUB_RUN_ID"]; tree=git("rev-parse","HEAD:product")
     source=verify_lineage(commit,tree)
     require(run.isdigit(),"invalid run ID")
-    require(not output.exists() and {p.name for p in downloaded.iterdir()}=={"agent-platform-"+p for p in PLATFORMS},"unexpected platform set")
+    require(not output.exists() and not output.is_symlink(),f"release output path already exists: {output}")
+    expected={"agent-platform-"+p for p in PLATFORMS}
+    actual={p.name for p in downloaded.iterdir()}
+    require(actual==expected,f"unexpected platform set: missing={sorted(expected-actual)}, extra={sorted(actual-expected)}")
     files={}; native=[]
     for platform in PLATFORMS:
         root=downloaded/("agent-platform-"+platform)
