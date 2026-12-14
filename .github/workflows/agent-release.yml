@@ -1,0 +1,352 @@
+name: Unified Farman Agent release
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, release/frm-rel-008-unified]
+    paths:
+      - release/agent-release.json
+      - .github/workflows/agent-release.yml
+permissions:
+  contents: read
+concurrency:
+  group: farman-agent-release
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.request.outputs.version }}
+      previous: ${{ steps.request.outputs.previous }}
+      sidecar: ${{ steps.request.outputs.sidecar }}
+      authorize: ${{ steps.request.outputs.authorize }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: request
+        name: Validate release request
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          d=json.load(open("release/agent-release.json"))
+          def key(v):
+              m=re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-farman\.(0|[1-9][0-9]*)", v)
+              if not m: raise ValueError("Invalid Agent version")
+              return tuple(map(int,m.groups()))
+          assert key(d["version"]) > key(d["previous_version"])
+          assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",d["sidecar_version"])
+          assert type(d["authorize_deployment"]) is bool
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              for k,v in {"version":d["version"],"previous":d["previous_version"],"sidecar":d["sidecar_version"],"authorize":str(d["authorize_deployment"]).lower()}.items():
+                  f.write(f"{k}={v}\n")
+          PY
+  platform:
+    needs: prepare
+    env:
+      FARMAN_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      FARMAN_PREVIOUS_VERSION: ${{ needs.prepare.outputs.previous }}
+      FARMAN_SIDECAR_VERSION: ${{ needs.prepare.outputs.sidecar }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+          - os: windows-latest
+            platform: windows
+          - os: macos-15
+            platform: darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Preserve source bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Native regression and six-target build
+        shell: bash
+        working-directory: product
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD:product)" = "$(python -c 'import json;print(json.load(open("../SOURCE.json"))["product_tree"])')"
+          test "$(go env GOOS)" = "$PLATFORM"
+          native="$(go env GOARCH)"
+          version="$FARMAN_RELEASE_VERSION"
+          out=agent-platform-build
+          mkdir "$out"
+          go test ./internal/farmanworkspace ./internal/protocol -count=1
+          go test ./internal/jobs -run '^TestFarmanWorkspaceAction(ApprovalLifecycle|DispatchGuards|ReviewedReleaseCompatibility)$' -count=1 -v
+          go test ./cmd/agent -run '^TestFarman(DeviceQueryPages|EventPagesAndQueryDeadline)$' -count=1 -v
+          go test ./cmd/agent -run '^TestFarman(ExecutionIdentity|IdentityInSystemQuery|WorkspaceQuery|ApprovedWorkspaceAgent)$' -count=1 -v
+          go test ./cmd/agent -run '^(TestJobStartPersistenceFailureDoesNotExecute|TestRepeatedDispatchBeforeAckDoesNotRerun|TestJobInterruptedByRestartIsReportedNotRerun)$' -count=1 -v
+          go test ./cmd/agent -run '^(TestJobExecutionTimeout|TestRunJobEnforcesConfiguredTimeout|TestRunJobSucceedsBeforeDeadline|TestLimitedBufferCapsCapture|TestCapturedOutputDropsSecretCutByCaptureLimit|TestCapturedOutputKeepsUTF8WhenCutMidCharacter|TestDropTailKeepsRuneBoundary|TestRunScriptCapsVerboseOutput|TestRunningJobsHoldUpdateForAtMostADay)$' -count=1 -v
+          for arch in amd64 arm64; do
+            name="rmm-agent-$PLATFORM-$arch"
+            if [ "$PLATFORM" = windows ]; then name="$name.exe"; fi
+            GOOS="$PLATFORM" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="-X main.agentVersion=$version" -o "$out/$name" ./cmd/agent
+            if [ "$arch" = "$native" ]; then
+              "$out/$name" -print-version | tr -d '\r' | grep -Fx "$version"
+              "$out/$name" -check-upgrade-from "$FARMAN_PREVIOUS_VERSION"
+            fi
+          done
+          if [ "$PLATFORM" = darwin ]; then
+            export RMM_MACOS_CODESIGN_IDENTITY=-
+            chmod u+x scripts/build-macos-bundle.sh
+            make remote-dist-darwin
+            chmod u-x scripts/build-macos-bundle.sh
+            for arch in amd64 arm64; do
+              name="rmm-remote-darwin-$arch"
+              cp "deploy/public/$name" "deploy/public/$name.app.tar.gz" "deploy/public/$name.adhoc.app.tar.gz" "$out/"
+              codesign --verify --strict "$out/$name"
+              for suffix in '' .adhoc; do
+                temp="$(mktemp -d)"
+                tar -xzf "$out/$name$suffix.app.tar.gz" -C "$temp"
+                codesign --verify --deep --strict "$temp/RMMRemote.app"
+                rm -rf "$temp"
+              done
+            done
+          else
+            for arch in amd64 arm64; do
+              name="rmm-remote-$PLATFORM-$arch"
+              if [ "$PLATFORM" = windows ]; then name="$name.exe"; fi
+              GOOS="$PLATFORM" GOARCH="$arch" CGO_ENABLED=0 go build -buildvcs=false -o "$out/$name" ./cmd/rmm-remote
+            done
+          fi
+          sidecar="rmm-remote-$PLATFORM-$native"
+          if [ "$PLATFORM" = windows ]; then sidecar="$sidecar.exe"; fi
+          "$out/$sidecar" -print-version | tr -d '\r' | tee "$out/NATIVE-SIDECAR-VERSION"
+          grep -Fx "$FARMAN_SIDECAR_VERSION" "$out/NATIVE-SIDECAR-VERSION"
+          printf '%s\n' "$GITHUB_SHA" > "$out/SOURCE-COMMIT"
+          git rev-parse HEAD:product > "$out/PRODUCT-TREE"
+          printf '%s\n' "$version" > "$out/VERSION"
+          printf '%s\n' "$PLATFORM/$native" > "$out/NATIVE-EXECUTION"
+          python -c 'import hashlib,pathlib; p=pathlib.Path("agent-platform-build"); (p/"SHA256SUMS").write_bytes("".join(hashlib.sha256(f.read_bytes()).hexdigest()+"  "+f.name+"\n" for f in sorted(p.iterdir())).encode("ascii"))'
+          git diff --exit-code
+      - name: Linux privileged identity on disposable hosted runner
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: product
+        run: |
+          set -euo pipefail
+          go test -c -o "$RUNNER_TEMP/farman-identity.test" ./cmd/agent
+          sudo -n "$RUNNER_TEMP/farman-identity.test" -test.run '^TestFarman(ExecutionIdentity|IdentityInSystemQuery)$' -test.v | tee "$RUNNER_TEMP/root-identity.log"
+          grep -F 'effective_uid:0 is_root:true' "$RUNNER_TEMP/root-identity.log"
+          grep -F 'PASS' "$RUNNER_TEMP/root-identity.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: agent-platform-${{ matrix.platform }}
+          path: product/agent-platform-build/
+          if-no-files-found: error
+          retention-days: 14
+  draft:
+    needs: [prepare, platform]
+    env:
+      FARMAN_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      FARMAN_SIDECAR_VERSION: ${{ needs.prepare.outputs.sidecar }}
+    outputs:
+      manifest: ${{ steps.manifest.outputs.sha256 }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: agent-platform-*
+          path: downloaded
+          merge-multiple: false
+      - run: python3 tools/test_assemble_agent_release.py
+      - run: python3 tools/assemble_agent_release.py assemble downloaded release
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+      - id: manifest
+        name: Dependency SBOM and manifest verification
+        run: |
+          set -euo pipefail
+          syft dir:release -o spdx-json=release/SBOM.spdx.json
+          python3 tools/assemble_agent_release.py finish release
+          digest=$(sha256sum release/SHA256SUMS | cut -d' ' -f1)
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          printf '### Review exact unsigned release\nVersion: `%s`\nSource: `%s`\nManifest SHA-256: `%s`\n' "$FARMAN_RELEASE_VERSION" "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-agent-unsigned-release-${{ github.sha }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+  sign:
+    needs: [prepare, draft]
+    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.authorize == 'true'
+    environment: release
+    env:
+      FARMAN_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      FARMAN_PREVIOUS_VERSION: ${{ needs.prepare.outputs.previous }}
+      FARMAN_SIDECAR_VERSION: ${{ needs.prepare.outputs.sidecar }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.draft.outputs.artifact }}
+          path: release
+      - name: Verify exact candidate and build local signer
+        env:
+          RUN: ${{ github.run_id }}
+          MANIFEST: ${{ needs.draft.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          python3 tools/assemble_agent_release.py verify release "$GITHUB_SHA" "$(git rev-parse HEAD:product)" "$RUN" "$MANIFEST"
+          (cd product && go test ./cmd/rmm-sign -count=1 && go build -buildvcs=false -o "$RUNNER_TEMP/rmm-sign" ./cmd/rmm-sign)
+      - name: Apply deployment authorization to the signed manifest
+        env:
+          UNSIGNED_MANIFEST: ${{ needs.draft.outputs.manifest }}
+          REQUESTED_BY: ${{ github.actor }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          root = pathlib.Path("release")
+          manifest = root / "FARMAN-RELEASE.json"
+          data = json.loads(manifest.read_text("utf-8"))
+          if data.get("status") != "RELEASE_CANDIDATE" or data.get("deployment_authorized") is not False:
+              raise SystemExit("unexpected release authorization state")
+          data["deployment_authorized"] = True
+          data["deployment_authorization"] = {
+              "method": "protected GitHub Environment release approval",
+              "workflow_run_id": int(os.environ["RUN_ID"]),
+              "dispatch_actor": os.environ["REQUESTED_BY"],
+              "scope": "controlled rollout of Farman Agent " + os.environ["FARMAN_RELEASE_VERSION"],
+              "unsigned_manifest_sha256": os.environ["UNSIGNED_MANIFEST"],
+              "source_commit": os.environ["GITHUB_SHA"],
+              "previous_version": os.environ["FARMAN_PREVIOUS_VERSION"]
+          }
+          manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          names = []
+          for line in (root / "SHA256SUMS").read_text("ascii").splitlines():
+              _, name = line.split("  ", 1)
+              names.append(name)
+          if len(names) != len(set(names)) or "SHA256SUMS" in names:
+              raise SystemExit("invalid source manifest")
+          lines = []
+          for name in sorted(names):
+              item = root / name
+              if item.is_symlink() or not item.is_file():
+                  raise SystemExit("unsafe or missing payload: " + name)
+              lines.append(hashlib.sha256(item.read_bytes()).hexdigest() + "  " + name)
+          (root / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="ascii")
+          print("DEPLOYMENT_AUTHORIZATION_APPLIED", hashlib.sha256((root / "SHA256SUMS").read_bytes()).hexdigest())
+          PY
+      - name: Sign approved payload with protected keys
+        env:
+          RMM_SIGNING_KEY: ${{ secrets.RMM_SIGNING_KEY }}
+          RMM_SIGNING_KEY_P256: ${{ secrets.RMM_SIGNING_KEY_P256 }}
+          RMM_UPDATE_PUBLIC_KEY: ${{ vars.RMM_UPDATE_PUBLIC_KEY }}
+          RMM_MANIFEST_PUBLIC_KEY: ${{ vars.RMM_MANIFEST_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$RMM_SIGNING_KEY" -a -n "$RMM_SIGNING_KEY_P256" -a -n "$RMM_UPDATE_PUBLIC_KEY" -a -n "$RMM_MANIFEST_PUBLIC_KEY"
+          test "$("$RUNNER_TEMP/rmm-sign" -print-public-key)" = "$RMM_UPDATE_PUBLIC_KEY"
+          test "$("$RUNNER_TEMP/rmm-sign" -print-public-key-p256)" = "$RMM_MANIFEST_PUBLIC_KEY"
+          "$RUNNER_TEMP/rmm-sign" release/rmm-agent-* release/rmm-remote-* release/SHA256SUMS
+          "$RUNNER_TEMP/rmm-sign" -p256 release/SHA256SUMS
+      - name: Independent signature and inventory verification
+        env:
+          RMM_UPDATE_PUBLIC_KEY: ${{ vars.RMM_UPDATE_PUBLIC_KEY }}
+          RMM_MANIFEST_PUBLIC_KEY: ${{ vars.RMM_MANIFEST_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, os, pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP'])
+          raw=base64.b64decode(os.environ['RMM_UPDATE_PUBLIC_KEY'],validate=True)
+          assert len(raw)==32
+          (p/'ed.der').write_bytes(bytes.fromhex('302a300506032b6570032100')+raw)
+          (p/'ec.der').write_bytes(base64.b64decode(os.environ['RMM_MANIFEST_PUBLIC_KEY'],validate=True))
+          PY
+          openssl pkey -pubin -inform DER -in "$RUNNER_TEMP/ed.der" -pubout -out "$RUNNER_TEMP/ed.pem"
+          openssl pkey -pubin -inform DER -in "$RUNNER_TEMP/ec.der" -pubout -out "$RUNNER_TEMP/ec.pem"
+          python3 tools/verify_release_artifacts.py release --ed25519-public "$RUNNER_TEMP/ed.pem" --p256-public "$RUNNER_TEMP/ec.pem" --version "$FARMAN_RELEASE_VERSION"
+      - name: Verify deployment authorization state
+        env:
+          AUTHORIZE_DEPLOYMENT: 'true'
+          RELEASE_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          data = json.load(open("release/FARMAN-RELEASE.json", encoding="utf-8"))
+          expected = os.environ["AUTHORIZE_DEPLOYMENT"].lower() == "true"
+          assert data.get("deployment_authorized") is expected
+          if expected:
+              authorization = data.get("deployment_authorization") or {}
+              assert authorization.get("method") == "protected GitHub Environment release approval"
+              assert authorization.get("workflow_run_id") == int(os.environ["RELEASE_RUN_ID"])
+          print("DEPLOYMENT_AUTHORIZATION_STATE_PASS", expected)
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: farman-agent-signed-release-${{ github.sha }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: [prepare, sign]
+    if: github.ref == 'refs/heads/main' && needs.sign.result == 'success' && needs.prepare.outputs.authorize == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      FARMAN_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: farman-agent-signed-release-${{ github.sha }}
+          path: release
+      - name: Archive signed payload without modification
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, zipfile
+          root=pathlib.Path("release")
+          meta=json.loads((root/"FARMAN-RELEASE.json").read_text())
+          assert meta["version"]==os.environ["FARMAN_RELEASE_VERSION"]
+          assert meta["source_commit"]==os.environ["GITHUB_SHA"]
+          assert meta["deployment_authorized"] is True
+          assert meta["deployment_authorization"]["workflow_run_id"]==int(os.environ["GITHUB_RUN_ID"])
+          with zipfile.ZipFile("farman-agent-signed-release.zip","x",compression=zipfile.ZIP_DEFLATED,compresslevel=3) as z:
+              for p in sorted(root.iterdir()):
+                  assert p.is_file() and not p.is_symlink()
+                  z.write(p,p.name)
+          PY
+          sha256sum farman-agent-signed-release.zip
+      - name: Publish signed release transport
+        run: |
+          set -euo pipefail
+          tag="agent-v${FARMAN_RELEASE_VERSION}"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release tag already exists; refusing to replace published or draft bytes" >&2
+            exit 1
+          fi
+          gh release create "$tag" farman-agent-signed-release.zip -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Farman Agent $FARMAN_RELEASE_VERSION" --notes "Protected, signed Farman Agent release. Deployment requires independent verification of signed authorization and payload." --draft
+          gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false
