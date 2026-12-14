@@ -14,6 +14,11 @@ on:
         description: Independently reviewed SHA256SUMS digest
         required: true
         type: string
+      authorize_deployment:
+        description: Set true only when the protected release approval authorizes controlled fleet rollout
+        required: true
+        default: false
+        type: boolean
 permissions:
   contents: read
   actions: read
@@ -79,6 +84,43 @@ jobs:
           set -euo pipefail
           python3 tools/assemble_release_agent7.py verify release "$GITHUB_SHA" "$(git rev-parse HEAD:product)" "$RUN" "$MANIFEST"
           (cd product && go test ./cmd/rmm-sign -count=1 && go build -buildvcs=false -o "$RUNNER_TEMP/rmm-sign" ./cmd/rmm-sign)
+      - name: Apply deployment authorization to the signed manifest
+        if: ${{ inputs.authorize_deployment }}
+        env:
+          REQUESTED_BY: ${{ github.actor }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          root = pathlib.Path("release")
+          manifest = root / "FARMAN-RELEASE.json"
+          data = json.loads(manifest.read_text("utf-8"))
+          if data.get("status") != "RELEASE_CANDIDATE" or data.get("deployment_authorized") is not False:
+              raise SystemExit("unexpected release authorization state")
+          data["deployment_authorized"] = True
+          data["deployment_authorization"] = {
+              "method": "protected GitHub Environment release approval",
+              "workflow_run_id": int(os.environ["RUN_ID"]),
+              "dispatch_actor": os.environ["REQUESTED_BY"],
+              "scope": "controlled rollout of Farman Agent 0.13.3-farman.7"
+          }
+          manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          names = []
+          for line in (root / "SHA256SUMS").read_text("ascii").splitlines():
+              _, name = line.split("  ", 1)
+              names.append(name)
+          if len(names) != len(set(names)) or "SHA256SUMS" in names:
+              raise SystemExit("invalid source manifest")
+          lines = []
+          for name in sorted(names):
+              item = root / name
+              if item.is_symlink() or not item.is_file():
+                  raise SystemExit("unsafe or missing payload: " + name)
+              lines.append(hashlib.sha256(item.read_bytes()).hexdigest() + "  " + name)
+          (root / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="ascii")
+          print("DEPLOYMENT_AUTHORIZATION_APPLIED", hashlib.sha256((root / "SHA256SUMS").read_bytes()).hexdigest())
+          PY
       - name: Sign approved payload with protected keys
         env:
           RMM_SIGNING_KEY: ${{ secrets.RMM_SIGNING_KEY }}
@@ -109,9 +151,26 @@ jobs:
           openssl pkey -pubin -inform DER -in "$RUNNER_TEMP/ed.der" -pubout -out "$RUNNER_TEMP/ed.pem"
           openssl pkey -pubin -inform DER -in "$RUNNER_TEMP/ec.der" -pubout -out "$RUNNER_TEMP/ec.pem"
           python3 tools/verify_release_artifacts.py release --ed25519-public "$RUNNER_TEMP/ed.pem" --p256-public "$RUNNER_TEMP/ec.pem" --version 0.13.3-farman.7
+      - name: Verify deployment authorization state
+        env:
+          AUTHORIZE_DEPLOYMENT: ${{ inputs.authorize_deployment }}
+          RELEASE_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os
+          data = json.load(open("release/FARMAN-RELEASE.json", encoding="utf-8"))
+          expected = os.environ["AUTHORIZE_DEPLOYMENT"].lower() == "true"
+          assert data.get("deployment_authorized") is expected
+          if expected:
+              authorization = data.get("deployment_authorization") or {}
+              assert authorization.get("method") == "protected GitHub Environment release approval"
+              assert authorization.get("workflow_run_id") == int(os.environ["RELEASE_RUN_ID"])
+          print("DEPLOYMENT_AUTHORIZATION_STATE_PASS", expected)
+          PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: farman-agent7-signed-candidate-${{ github.sha }}
+          name: farman-agent7-signed-${{ inputs.authorize_deployment && 'release' || 'candidate' }}-${{ github.sha }}
           path: release/
           if-no-files-found: error
           retention-days: 30
