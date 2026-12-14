@@ -232,9 +232,9 @@ jobs:
               "method": "protected GitHub Environment release approval",
               "workflow_run_id": int(os.environ["RUN_ID"]),
               "dispatch_actor": os.environ["REQUESTED_BY"],
-              "scope": "controlled rollout of Farman Agent " + os.environ["FARMAN_RELEASE_VERSION"]
-              ,"unsigned_manifest_sha256": os.environ["UNSIGNED_MANIFEST"]
-              ,"source_commit": os.environ["GITHUB_SHA"]
+              "scope": "controlled rollout of Farman Agent " + os.environ["FARMAN_RELEASE_VERSION"],
+              "unsigned_manifest_sha256": os.environ["UNSIGNED_MANIFEST"],
+              "source_commit": os.environ["GITHUB_SHA"]
           }
           manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
           names = []
@@ -284,7 +284,7 @@ jobs:
           python3 tools/verify_release_artifacts.py release --ed25519-public "$RUNNER_TEMP/ed.pem" --p256-public "$RUNNER_TEMP/ec.pem" --version "$FARMAN_RELEASE_VERSION"
       - name: Verify deployment authorization state
         env:
-          AUTHORIZE_DEPLOYMENT: true
+          AUTHORIZE_DEPLOYMENT: 'true'
           RELEASE_RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -305,3 +305,46 @@ jobs:
           path: release/
           if-no-files-found: error
           retention-days: 30
+
+  publish:
+    needs: [prepare, sign]
+    if: github.ref == 'refs/heads/main' && needs.sign.result == 'success' && needs.prepare.outputs.authorize == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      FARMAN_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: farman-agent-signed-release-${{ github.sha }}
+          path: release
+      - name: Archive signed payload without modification
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, zipfile
+          root=pathlib.Path("release")
+          meta=json.loads((root/"FARMAN-RELEASE.json").read_text())
+          assert meta["version"]==os.environ["FARMAN_RELEASE_VERSION"]
+          assert meta["source_commit"]==os.environ["GITHUB_SHA"]
+          assert meta["deployment_authorized"] is True
+          assert meta["deployment_authorization"]["workflow_run_id"]==int(os.environ["GITHUB_RUN_ID"])
+          with zipfile.ZipFile("farman-agent-signed-release.zip","x",compression=zipfile.ZIP_DEFLATED,compresslevel=3) as z:
+              for p in sorted(root.iterdir()):
+                  assert p.is_file() and not p.is_symlink()
+                  z.write(p,p.name)
+          PY
+          sha256sum farman-agent-signed-release.zip
+      - name: Publish signed release transport
+        run: |
+          set -euo pipefail
+          tag="agent-v${FARMAN_RELEASE_VERSION}"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release tag already exists; refusing to replace published or draft bytes" >&2
+            exit 1
+          fi
+          gh release create "$tag" farman-agent-signed-release.zip -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Farman Agent $FARMAN_RELEASE_VERSION" --notes "Protected, signed Farman Agent release. Deployment requires independent verification of signed authorization and payload." --draft
+          gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false
