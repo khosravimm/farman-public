@@ -33,7 +33,11 @@ class AssemblyTest(unittest.TestCase):
                 if "-"+platform+"-" in n:(d/n).write_text("synthetic "+n)
             for n,v in {"SOURCE-COMMIT":COMMIT,"PRODUCT-TREE":TREE,"VERSION":a.VERSION,"NATIVE-EXECUTION":platform+"/amd64","NATIVE-SIDECAR-VERSION":a.SIDECAR_VERSION}.items():(d/n).write_text(v)
             (d/"SHA256SUMS").write_text("".join(a.sha(f)+"  "+f.name+"\n" for f in sorted(d.iterdir())),encoding="ascii")
-        self.release=self.root/"release"
+        # Reproduce the checked-out repository layout: release/ is tracked configuration.
+        request_dir=self.root/"release"
+        request_dir.mkdir()
+        (request_dir/"agent-release.json").write_text(json.dumps({"version":a.VERSION}))
+        self.release=self.root/"agent-release-payload"
     def build(self):
         a.assemble(self.downloaded,self.release)
         (self.release/"SBOM.spdx.json").write_text(json.dumps({"spdxVersion":"SPDX-2.3","packages":[{"name":"synthetic"}]}))
@@ -44,6 +48,14 @@ class AssemblyTest(unittest.TestCase):
         self.assertEqual(data["version"],a.VERSION)
         self.assertEqual(set(data["agent_versions"]),a.AGENTS)
         self.assertFalse(data["deployment_authorized"])
+    def test_request_directory_collision(self):
+        with self.assertRaisesRegex(ValueError,"release output path already exists"):
+            a.assemble(self.downloaded,self.root/"release")
+        self.assertTrue((self.root/"release"/"agent-release.json").is_file())
+    def test_unexpected_platform(self):
+        (self.downloaded/"unexpected").mkdir()
+        with self.assertRaisesRegex(ValueError,"extra=.*unexpected"):
+            a.assemble(self.downloaded,self.release)
     def test_missing_mac_bundle(self):
         d=self.downloaded/"agent-platform-darwin"
         next(d.glob("*.adhoc.app.tar.gz")).unlink()
