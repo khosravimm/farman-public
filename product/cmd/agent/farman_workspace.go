@@ -21,7 +21,9 @@ func queryFarmanWorkspace(req protocol.DeviceQueryRequest) (any, error) {
  defer w.Close()
  path:=req.Params["path"]
  if path=="" {path="."}
- rows,more,err:=w.List(path,protocol.DeviceQueryInt(req,"limit"))
+ provider,err:=workspace.NewMetadataAdapterV1(w)
  if err!=nil {return nil,err}
- return map[string]any{"entries":rows,"more":more,"scope":"configured_workspace_root","path":path,"metadata_only":true},nil
+ result,err:=provider.ListMetadataV1(workspace.ListRequestV1{Contract:workspace.ContractV1,Path:path,Limit:protocol.DeviceQueryInt(req,"limit")})
+ if err!=nil {return nil,err}
+ return map[string]any{"entries":result.Entries,"more":result.More,"scope":"configured_workspace_root","path":path,"metadata_only":true},nil
 }

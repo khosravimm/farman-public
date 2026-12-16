@@ -1,7 +1,7 @@
 name: Independent Farman server-console build
 on:
   push:
-    branches: [main, candidate/independent-distribution-20261213]
+    branches: [main, candidate/independent-distribution-20261213, candidate/frm-rel-010-build-readiness]
     paths:
       - 'product/**'
       - 'SOURCE.json'
@@ -12,9 +12,18 @@ permissions:
   contents: read
 jobs:
   package:
-    runs-on: ubuntu-latest
+    runs-on: farman-linux-x64
     timeout-minutes: 20
     steps:
+      - name: Verify isolated runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          test ! -x /etc/gitlab
+          test ! -x /var/opt/gitlab
+          test ! -x /var/log/gitlab
+          grep -q '/labci.slice/' /proc/self/cgroup
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -22,6 +31,10 @@ jobs:
         with:
           go-version: '1.26.11'
           cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.4.1'
+          package-manager-cache: false
       - name: Verify source lineage and build local product
         shell: bash
         run: |
@@ -32,7 +45,7 @@ jobs:
           version="0.13.3-farman.server-console.${GITHUB_SHA:0:12}"
           mkdir -p "$RUNNER_TEMP/payload/console" "$RUNNER_TEMP/release"
           (cd product && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w -X main.version=$version" -o "$RUNNER_TEMP/payload/rmm-server" ./cmd/server)
-          (cd product/openrmm && npm ci && npm run build && cp -a dist/. "$RUNNER_TEMP/payload/console/")
+          (cd product/openrmm && npm ci && npm test && npm run build && cp -a dist/. "$RUNNER_TEMP/payload/console/")
           cp product/LICENSE product/THIRD_PARTY_NOTICES "$RUNNER_TEMP/payload/"
           go version -m "$RUNNER_TEMP/payload/rmm-server" > "$RUNNER_TEMP/payload/server-build-info.txt"
           "$RUNNER_TEMP/payload/rmm-server" -version

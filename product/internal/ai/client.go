@@ -257,5 +257,3 @@ func (c *Client) Chat(ctx context.Context, messages []Message, tools []Tool) (*M
 func unhealthyStatus(code int) bool {
 	return code >= 500 || code == http.StatusTooManyRequests
 }
-
-[executed on device: lab-farman (1e27526f-7012-4c0b-a188-9b7c434a2f51)]
