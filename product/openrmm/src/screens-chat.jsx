@@ -389,4 +389,3 @@ function ProposedJob({ jobId, navigate }) {
 
 window.ChatScreen = ChatScreen;
 
-[executed on device: lab-farman (1e27526f-7012-4c0b-a188-9b7c434a2f51)]

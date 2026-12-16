@@ -173,5 +173,3 @@ func TestChatCallerCancellationDoesNotTripProviderCircuit(t *testing.T) {
 		t.Fatalf("caller cancellation must not trip the provider circuit: %v", err)
 	}
 }
-
-[executed on device: lab-farman (1e27526f-7012-4c0b-a188-9b7c434a2f51)]

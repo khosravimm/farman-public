@@ -101,12 +101,12 @@ func MinAgentVersionFor(shell string) string {
 // string, so treating "unknown" as new enough would let exactly the endpoints
 // whose state is least trustworthy past a gate that exists to protect them.
 func AgentVersionAtLeast(reported, minimum string) bool {
-	// Farman's exact .3, .4, .5 and .6 builds are based on OpenRMM
+	// Farman's reviewed .3 through .8 builds are based on OpenRMM
 	// v0.13.2 plus identity/workspace overlays. Its release label is not
 	// evidence of upstream 0.13.3 capabilities. Map only these exact builds;
 	// unknown suffixes continue to fail closed. Authorization is separate.
 	switch strings.TrimSpace(reported) {
-	case "0.13.3-farman.3", "0.13.3-farman.4", "0.13.3-farman.5", "0.13.3-farman.6", "0.13.3-farman.7":
+	case "0.13.3-farman.3", "0.13.3-farman.4", "0.13.3-farman.5", "0.13.3-farman.6", "0.13.3-farman.7", "0.13.3-farman.8":
 		reported = "0.13.2"
 	}
 	got, ok := parseVersion(reported)
@@ -449,10 +449,11 @@ type ChatMessage struct {
 const (
  FarmanPagedQueryAgentVersion = "0.13.3-farman.6"
  FarmanOperationalRuntimeAgentVersion = "0.13.3-farman.7"
+ FarmanOperationalRuntimeAgentVersion8 = "0.13.3-farman.8"
 )
 func SupportsFarmanPagedQueries(version string) bool {
- return version==FarmanPagedQueryAgentVersion || version==FarmanOperationalRuntimeAgentVersion
+ return version == FarmanPagedQueryAgentVersion || SupportsFarmanOperationalRuntime(version)
 }
 func SupportsFarmanOperationalRuntime(version string) bool {
- return version==FarmanOperationalRuntimeAgentVersion
+ return version == FarmanOperationalRuntimeAgentVersion || version == FarmanOperationalRuntimeAgentVersion8
 }

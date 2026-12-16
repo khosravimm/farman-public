@@ -179,4 +179,3 @@ func TestToolsForMessageCombinedIntentKeepsBothCapabilities(t *testing.T) {
 	requireToolNames(t, tools, "list_devices", "query_device", "list_patches", "install_patches")
 }
 
-[executed on device: lab-farman (1e27526f-7012-4c0b-a188-9b7c434a2f51)]

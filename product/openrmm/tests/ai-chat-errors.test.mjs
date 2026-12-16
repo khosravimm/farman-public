@@ -14,4 +14,3 @@ test('Dashboard Ask-AI handoff also reports session/send failures', () => {
   assert.match(src, /api\.createSession\(prompt\.slice\(0, 48\)\)[\s\S]*?setTimeout\(\(\) => api\.sendMessage\(s\.id, prompt\)\.catch\(\(e\) => toast\.error\(t\('common\.failed'\), e\.message\)\), 120\)[\s\S]*?\.catch\(\(e\) => toast\.error\(t\('common\.failed'\), e\.message\)\)/);
 });
 
-[executed on device: lab-farman (1e27526f-7012-4c0b-a188-9b7c434a2f51)]
